@@ -9,7 +9,12 @@ final class TimeStore: ObservableObject {
     let api = APIClient(base: URL(string: "https://\(TimeStore.host):9583/")!)
     let toaster = Toaster()
 
-    enum Gate: Equatable { case checking, enterPin, createPin, open, unreachable(String) }
+    enum Gate: Equatable {
+        case checking, enterPin, createPin, open, unreachable(String)
+        var needsRetry: Bool {
+            switch self { case .checking, .unreachable: return true; default: return false }
+        }
+    }
     @Published var gate: Gate = .checking
     @Published var month: Month?
     @Published var runs: [RunRow]?
@@ -29,6 +34,7 @@ final class TimeStore: ObservableObject {
     // MARK: sign-in
 
     func start() async {
+        gate = .checking
         do {
             let s: SessionState = try await api.get("api/session")
             if s.authed { gate = .open; await refreshAll(); return }
@@ -37,6 +43,8 @@ final class TimeStore: ObservableObject {
                 gate = .open; await refreshAll(); return
             }
             gate = .enterPin
+        } catch is CancellationError {
+            return                                    // started again when the screen reappears
         } catch let e as APIError {
             gate = .unreachable(e.localizedDescription)
         } catch {
@@ -224,6 +232,7 @@ final class TimeStore: ObservableObject {
     func day(_ date: String) -> Day? { month?.days.first { $0.date == date } }
 
     private func report(_ error: Error) {
+        if error is CancellationError { return }
         if let e = error as? APIError, e == .unauthorized { gate = .enterPin; return }
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         toaster.show(error.localizedDescription, tone: .bad, seconds: 6)

@@ -75,3 +75,24 @@ struct UnreachableView: View {
         .background(Palette.bg)
     }
 }
+
+/// First contact with an app's server. Quiet for a moment, then says what it's waiting for,
+/// so a slow server never looks like a frozen app.
+struct ConnectingView: View {
+    @State private var slow = false
+    var body: some View {
+        VStack(spacing: Space.m) {
+            Spacer()
+            ProgressView().tint(Palette.text3)
+            Text("Waiting for the server…").font(Type_.callout).foregroundStyle(Palette.text3)
+                .opacity(slow ? 1 : 0)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .background(Palette.bg)
+        .task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            withAnimation(Motion.standard) { slow = true }
+        }
+    }
+}

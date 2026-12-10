@@ -5,14 +5,14 @@ import SwiftUI
 struct TimeRoot: View {
     let goHome: () -> Void
     @StateObject private var store = TimeStore()
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         NavigationStack {
             Group {
                 switch store.gate {
                 case .checking:
-                    VStack { Spacer(); ProgressView().tint(Palette.text3); Spacer() }
-                        .frame(maxWidth: .infinity).background(Palette.bg)
+                    ConnectingView()
                 case .enterPin, .createPin:
                     PinEntry(appName: "SakuTime", creating: store.gate == .createPin) { pin in
                         await store.submitPin(pin, creating: store.gate == .createPin)
@@ -30,6 +30,12 @@ struct TimeRoot: View {
         }
         .modifier(ToastHost(toaster: store.toaster))
         .task { await store.start() }
+        .onChange(of: phase) { _, p in
+            // Back from the background with no connection yet: try again instead of waiting forever.
+            if p == .active, store.gate.needsRetry {
+                Task { await store.start() }
+            }
+        }
         .onDisappear { store.stopPolling() }
     }
 }

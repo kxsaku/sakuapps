@@ -30,7 +30,7 @@ final class APIClient {
         let cfg = URLSessionConfiguration.default
         cfg.httpCookieAcceptPolicy = .always
         cfg.httpShouldSetCookies = true
-        cfg.timeoutIntervalForRequest = 25
+        cfg.timeoutIntervalForRequest = 20
         cfg.waitsForConnectivity = false
         if Demo.isOn { cfg.protocolClasses = [DemoURLProtocol.self] }
         session = URLSession(configuration: cfg)
@@ -54,6 +54,8 @@ final class APIClient {
         let data: Data, resp: URLResponse
         do {
             (data, resp) = try await session.data(for: req)
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()                 // the screen went away; not a network problem
         } catch let e as URLError {
             throw APIError.offline(Self.describe(e))
         }
@@ -89,7 +91,7 @@ final class APIClient {
         switch e.code {
         case .notConnectedToInternet, .networkConnectionLost: return "No connection. Check Wi-Fi or Tailscale."
         case .cannotFindHost, .dnsLookupFailed: return "Can't find the server. Is Tailscale on?"
-        case .timedOut: return "The server took too long to answer."
+        case .timedOut: return "The server took too long to answer. It may be busy (the nightly VM backup slows it down); try again in a minute."
         case .serverCertificateUntrusted, .serverCertificateHasUnknownRoot, .secureConnectionFailed:
             return "The server's certificate isn't trusted on this phone (SAKU-CA)."
         default: return "Can't reach the server (\(e.code.rawValue))."
