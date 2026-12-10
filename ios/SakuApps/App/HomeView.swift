@@ -383,13 +383,12 @@ struct HomeView: View {
                 guard horizontal, let start else { return }
                 let last = CGFloat(max(apps.count - 1, 0))
                 let from = start
-                // One swipe = one card (like iOS paging); speed only decides whether a short swipe counts.
+                // Speed only decides whether a short swipe counts; the direction comes from the drag.
                 let moved = -v.translation.width / m.pitch                 // pages dragged so far
                 let flung = -v.predictedEndTranslation.width / m.pitch     // pages including the flick
                 var target: CGFloat
-                if abs(moved) >= 1.5 {
-                    target = from + (moved > 0 ? 2 : -2)                   // dragged across more than a card
-                } else if abs(moved) > 0.18 || abs(flung) > 0.5 {
+                // Owner's rule: a swipe never moves more than one card, however long or hard.
+                if abs(moved) > 0.18 || abs(flung) > 0.5 {
                     target = from + ((abs(moved) > 0.18 ? moved : flung) > 0 ? 1 : -1)   // a normal swipe: next card
                 } else {
                     target = from                                          // too small: snap back

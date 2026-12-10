@@ -12,4 +12,4 @@
 - New home motion: tiles glide between List/Cards/Icons/Deck, better Deck, unlock glides into home, apps zoom from their tile.
 - Native SakuLaunch Home Screen and Lock Screen widget.
 - SakuLearn CAPTCHA screen works with the new login protection.
-- Deck swipes: each swipe moves exactly one card from the card you are on (fixes stuck-on-SakuTunnel and jump-to-start).
+- Deck swipes: every swipe moves exactly one card from the card you are on (fixes stuck-on-SakuTunnel and jump-to-start); tiny swipes snap back.
