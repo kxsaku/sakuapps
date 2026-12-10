@@ -1,0 +1,95 @@
+import Foundation
+
+/// Synthetic SakuClips server for demo mode: invented clips, numbers and pages; generated thumbnails.
+enum ClipsDemo {
+    static func install() {
+        guard Demo.isOn else { return }
+        let now = Demo.fixedNow.timeIntervalSince1970
+        let hooks = ["Why rent is never coming down", "The one habit that doubled my savings", "He finally explains the trade",
+                     "Nobody talks about this tax rule", "The interview question that ends careers", "This changed how I train"]
+        func ev(_ id: Int, _ m: String, _ lvl: String = "info", _ stage: String = "poster", ago: Double) -> [String: Any] {
+            ["id": id, "at": now - ago, "level": lvl, "stage": stage, "ref": NSNull(), "message": m]
+        }
+        let events = [ev(9, "Posted \"The one habit that doubled my savings\" to Instagram", ago: 300),
+                      ev(8, "Rendered 3 clips from a finance podcast", "info", "render", ago: 1500),
+                      ev(7, "YouTube upload retry 1 of 5 (timeout)", "warn", ago: 4000),
+                      ev(6, "Learned: finance beats gaming on Instagram this week", "info", "perf", ago: 7200)]
+        Demo.register(host: ClipsStore.host) { method, path, query, _ in
+            if path.hasPrefix("/media/thumb/") {
+                return (200, TunnelDemo.picture(seed: Int(path.split(separator: "/").last ?? "0") ?? 0))
+            }
+            switch (method, path) {
+            case ("GET", "/api/auth"): return (200, ["setup": false, "authed": true])
+            case ("GET", "/api/pulse"): return (200, ["stamp": "demo", "review": 0, "post": 0, "ui": 0])
+            case ("GET", "/api/overview"):
+                return (200, ["actions": ["held": 4],
+                              "pipeline": ["queued": 12, "rendering": 2, "scheduled": 21,
+                                           "current": ["id": 5, "title": "Market wrap podcast, ep. 212", "status": "render"]],
+                              "numbers": ["posted_24h": 46, "posted_7d": 301, "views_total": 278_890, "clips_made_7d": 133],
+                              "health": ["worker": true, "worker_age": 12, "ai": true, "disk_free_gb": 2811.4, "paused": false],
+                              "events": events] as [String: Any])
+            case ("GET", "/api/insights/views"):
+                let pts = (0..<41).map { i -> [String: Any] in
+                    ["t": now - Double(40 - i) * 15_000, "v": 250_000 + i * 700 + Int(sin(Double(i) / 3) * 900)] }
+                return (200, ["range": query["range"] ?? "7d", "series": pts, "total": 278_890, "gain": 28_400,
+                              "top": [["platform": "instagram", "views": 9100, "title": hooks[1], "gain": 6200, "clip_id": 2],
+                                      ["platform": "youtube", "views": 4300, "title": hooks[0], "gain": 3100, "clip_id": 1],
+                                      ["platform": "instagram", "views": 2900, "title": hooks[3], "gain": 2400, "clip_id": 4]],
+                              "tracked_posts": 1694] as [String: Any])
+            case ("GET", "/api/works"):
+                return (200, ["perf": ["n": 1694, "zero": 40,
+                                       "winners": [["name": "Finance", "n": 120, "x": 2.4], ["name": "Short (under 30 s)", "n": 300, "x": 1.8],
+                                                   ["name": "Interview clips", "n": 90, "x": 1.5]],
+                                       "duds": [["name": "Gaming", "n": 60, "x": 0.4], ["name": "Long (over 60 s)", "n": 80, "x": 0.6]],
+                                       "alloc": ["podcast": 0.55, "breaking": 0.2, "streamer": 0.15, "bounce": 0.1]],
+                              "drives_mix": true,
+                              "breaking": ["waves": [["id": 3, "title": "Rate decision surprise", "summary": "Markets react to an unexpected cut; clips are being made from three shows.",
+                                                      "magnitude": 8, "status": "riding", "first_seen": now - 5000]]]] as [String: Any])
+            case ("GET", "/api/queue"):
+                let queued = (0..<5).map { i -> [String: Any] in
+                    ["id": 10 + i, "hook_text": hooks[i], "title": hooks[i], "duration": 28.0 + Double(i * 7),
+                     "at": now + Double(i + 1) * 3600, "platforms": ["youtube", "instagram", "facebook"]] }
+                return (200, ["queued": queued,
+                              "sending": [["clip_id": 30, "title": hooks[5], "platforms": ["youtube"], "errors": ["youtube: timed out, retrying"], "at": now]],
+                              "scheduled": [["clip_id": 31, "title": "Repost from a tracked page", "platforms": ["instagram"], "errors": [String](), "at": now + 9000, "bounce": true]],
+                              "auto": ["on": true, "times": (5...22).map { "\($0):00" }, "days": [0, 1, 2, 3, 4, 5, 6],
+                                       "platforms": ["youtube": true, "instagram": true, "facebook": true],
+                                       "connected": ["youtube": true, "instagram": true, "facebook": true],
+                                       "next": now + 1800, "tz": "America/Los_Angeles"],
+                              "recent": (0..<4).map { i -> [String: Any] in
+                                  ["id": 90 + i, "platform": ["instagram", "youtube", "facebook", "instagram"][i], "url": "https://example.com/p/\(i)",
+                                   "posted_at": now - Double(i + 1) * 2400, "views": [1200, 340, 12, 880][i], "hook_text": hooks[(i + 2) % 6], "clip_id": 20 + i] },
+                              "now": now] as [String: Any])
+            case ("GET", "/api/requests"):
+                return (200, [["id": 3, "at": now - 600, "text": "the part where she explains index funds", "status": "proposed",
+                               "stage": NSNull(), "result": ["proposal": ["video": ["title": "Money basics with an expert", "channel": "A podcast",
+                                                                                     "views": 120_000, "platform": "youtube"],
+                                                                         "start": 812.0, "end": 851.0, "confidence": "high",
+                                                                         "quote": "You don't need to pick winners. You need to own the haystack.",
+                                                                         "summary": "A clear 40-second explanation with a strong opening line."]]],
+                              ["id": 2, "at": now - 3600, "text": "best moment from yesterday's stream", "status": "researching", "stage": "Searching 3 platforms"],
+                              ["id": 1, "at": now - 86400, "text": "a clip about sleep and training", "status": "confirmed",
+                               "clip": ["id": 44, "status": "posted", "hook_text": "This changed how I train"]]] as [[String: Any]])
+            case ("GET", "/api/bounce"):
+                let posts = (0..<4).map { i -> [String: Any] in
+                    ["id": 200 + i, "username": ["citynotes", "dailyform", "smallwins", "citynotes"][i], "caption": "An invented caption for the demo.",
+                     "thumb": NSNull(), "views": [88_000, 41_000, 23_000, 15_000][i], "outlier": [6.2, 3.4, 2.1, 1.7][i],
+                     "status": i == 1 ? "grabbed" : "new", "kind": "reel", "posted_at": now - Double(i + 1) * 20000,
+                     "post_state": i == 1 ? "scheduled" : NSNull(), "post_at": now + 7200] }
+                return (200, ["posts": posts,
+                              "accounts": [["id": 1, "username": "citynotes", "followers": 410_000, "normal_views": 14_000.0, "status": "active", "credit": 1],
+                                           ["id": 2, "username": "dailyform", "followers": 96_000, "normal_views": 12_000.0, "status": "active", "credit": 0]],
+                              "auto": ["on": true, "window": 72, "per_day": 10],
+                              "upcoming": [["id": 201, "auto_at": now + 7200, "status": "grabbed", "username": "dailyform"]]] as [String: Any])
+            case ("GET", "/api/sources"):
+                return (200, [["id": 1, "kind": "youtube", "title": "Market wrap podcast, ep. 212", "status": "rendering", "creator": "A podcast", "clips": 3, "updated_at": now - 300],
+                              ["id": 2, "kind": "youtube", "title": "Training science, ep. 40", "status": "queued", "creator": "Coach show", "updated_at": now - 3000]])
+            case ("GET", "/api/creators"):
+                return (200, [["id": 1, "name": "A podcast", "kind": "podcast", "status": "active", "sources": 41, "views": 120_000],
+                              ["id": 2, "name": "Coach show", "kind": "podcast", "status": "active", "sources": 22, "views": 40_000],
+                              ["id": 3, "name": "Late stream", "kind": "streamer", "status": "paused", "sources": 9, "views": 3_100]])
+            default: return (200, ["ok": true])
+            }
+        }
+    }
+}

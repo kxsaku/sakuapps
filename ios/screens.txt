@@ -25,3 +25,9 @@ books.reader
 books.find
 books.releases
 books.downloads
+clips
+clips.queue
+clips.create
+clips.bounce
+clips.more
+clips.works
