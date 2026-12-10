@@ -42,7 +42,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
     }
 
     /// Built and shipped in this version of SakuApps.
-    var isReady: Bool { self == .time || self == .launch || self == .tunnel || self == .music }
+    var isReady: Bool { self == .time || self == .launch || self == .tunnel || self == .music || self == .books }
 
     @ViewBuilder func rootView(goHome: @escaping () -> Void) -> some View {
         switch self {
@@ -50,6 +50,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .launch: LaunchRoot(goHome: goHome)
         case .tunnel: TunnelRoot(goHome: goHome)
         case .music: MusicRoot(goHome: goHome)
+        case .books: BooksRoot(goHome: goHome)
         default: NotBuiltView(app: self, goHome: goHome)
         }
     }

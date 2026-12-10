@@ -19,3 +19,9 @@ music.explore
 music.downloads
 music.review
 music.dupes
+books
+books.detail
+books.reader
+books.find
+books.releases
+books.downloads
