@@ -202,14 +202,6 @@ struct ChatRow: View {
     }
 }
 
-struct RowPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed ? Palette.surface2 : Color.clear)
-            .animation(Motion.quick, value: configuration.isPressed)
-    }
-}
-
 struct FabStyle: ButtonStyle {
     @Environment(\.appAccent) private var accent
     func makeBody(configuration: Configuration) -> some View {

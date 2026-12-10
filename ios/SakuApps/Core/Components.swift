@@ -30,6 +30,7 @@ struct PrimaryButtonStyle: ButtonStyle {
     @Environment(\.appAccent) private var accent
     @Environment(\.isEnabled) private var enabled
     var destructive = false
+    init(destructive: Bool = false) { self.destructive = destructive }
     func makeBody(configuration: Configuration) -> some View {
         let fill = destructive ? Palette.bad : accent
         configuration.label

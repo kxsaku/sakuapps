@@ -7,6 +7,7 @@ struct SakuAppsApp: App {
         TimeDemo.install()
         LaunchDemo.install()
         TunnelDemo.install()
+        MusicDemo.install()
         let nav = UINavigationBarAppearance()
         nav.configureWithOpaqueBackground()
         nav.backgroundColor = UIColor(Palette.bg)

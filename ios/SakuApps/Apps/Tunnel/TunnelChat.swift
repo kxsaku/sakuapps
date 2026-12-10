@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import PhotosUI
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 

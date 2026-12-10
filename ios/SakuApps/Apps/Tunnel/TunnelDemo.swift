@@ -23,11 +23,11 @@ enum TunnelDemo {
             let hasBlob = file != nil
             var d: [String: Any] = [
                 "id": id, "chat_id": chatId, "kind": kind, "text": text as Any, "filename": file as Any,
-                "mime": NSNull(), "size": size, "sha256": hasBlob ? String(repeating: "a", count: 64) : NSNull(),
-                "preview_kind": (kind == "image" || kind == "video") ? "image" : (hasBlob ? "none" : NSNull()),
+                "mime": NSNull(), "size": size, "sha256": hasBlob ? String(repeating: "a", count: 64) as Any : NSNull(),
+                "preview_kind": (kind == "image" || kind == "video") ? "image" as Any : (hasBlob ? "none" as Any : NSNull()),
                 "width": w as Any, "height": h as Any, "duration": dur as Any, "pinned": pinned, "device_id": dev,
                 "extract_state": "done", "created_at": at, "deleted_at": NSNull(), "meta": meta,
-                "blob_location": hasBlob ? "nas" : NSNull(), "group_id": group as Any, "tags": tags,
+                "blob_location": hasBlob ? "nas" as Any : NSNull(), "group_id": group as Any, "tags": tags,
             ]
             if hasBlob { d["download_url"] = "/api/items/\(id)/download" }
             if kind == "image" || kind == "video" { d["preview_url"] = "/api/items/\(id)/preview" }

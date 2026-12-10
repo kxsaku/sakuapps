@@ -14,3 +14,8 @@ tunnel.select
 tunnel.search
 tunnel.devices
 tunnel.settings
+music
+music.explore
+music.downloads
+music.review
+music.dupes
