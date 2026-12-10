@@ -74,33 +74,52 @@ enum ClipsDemo {
                                            "auto": auto, "recent": recent, "now": now]
                 return (200, body)
             case ("GET", "/api/requests"):
-                return (200, [["id": 3, "at": now - 600, "text": "the part where she explains index funds", "status": "proposed",
-                               "stage": NSNull(), "result": ["proposal": ["video": ["title": "Money basics with an expert", "channel": "A podcast",
-                                                                                     "views": 120_000, "platform": "youtube"],
-                                                                         "start": 812.0, "end": 851.0, "confidence": "high",
-                                                                         "quote": "You don't need to pick winners. You need to own the haystack.",
-                                                                         "summary": "A clear 40-second explanation with a strong opening line."]]],
-                              ["id": 2, "at": now - 3600, "text": "best moment from yesterday's stream", "status": "researching", "stage": "Searching 3 platforms"],
-                              ["id": 1, "at": now - 86400, "text": "a clip about sleep and training", "status": "confirmed",
-                               "clip": ["id": 44, "status": "posted", "hook_text": "This changed how I train"]]] as [[String: Any]])
+                let video: [String: Any] = ["title": "Money basics with an expert", "channel": "A podcast", "views": 120_000, "platform": "youtube"]
+                var prop: [String: Any] = ["video": video, "start": 812.0, "end": 851.0, "confidence": "high"]
+                prop["quote"] = "You don't need to pick winners. You need to own the haystack."
+                prop["summary"] = "A clear 40-second explanation with a strong opening line."
+                var r3: [String: Any] = ["id": 3, "at": now - 600, "text": "the part where she explains index funds", "status": "proposed"]
+                r3["stage"] = NSNull()
+                r3["result"] = ["proposal": prop] as [String: Any]
+                let r2: [String: Any] = ["id": 2, "at": now - 3600, "text": "best moment from yesterday's stream", "status": "researching", "stage": "Searching 3 platforms"]
+                let clip: [String: Any] = ["id": 44, "status": "posted", "hook_text": "This changed how I train"]
+                let r1: [String: Any] = ["id": 1, "at": now - 86400, "text": "a clip about sleep and training", "status": "confirmed", "clip": clip]
+                let reqs: [[String: Any]] = [r3, r2, r1]
+                return (200, reqs)
             case ("GET", "/api/bounce"):
-                let posts = (0..<4).map { i -> [String: Any] in
-                    ["id": 200 + i, "username": ["citynotes", "dailyform", "smallwins", "citynotes"][i], "caption": "An invented caption for the demo.",
-                     "thumb": NSNull(), "views": [88_000, 41_000, 23_000, 15_000][i], "outlier": [6.2, 3.4, 2.1, 1.7][i],
-                     "status": i == 1 ? "grabbed" : "new", "kind": "reel", "posted_at": now - Double(i + 1) * 20000,
-                     "post_state": i == 1 ? "scheduled" : NSNull(), "post_at": now + 7200] }
-                return (200, ["posts": posts,
-                              "accounts": [["id": 1, "username": "citynotes", "followers": 410_000, "normal_views": 14_000.0, "status": "active", "credit": 1],
-                                           ["id": 2, "username": "dailyform", "followers": 96_000, "normal_views": 12_000.0, "status": "active", "credit": 0]],
-                              "auto": ["on": true, "window": 72, "per_day": 10],
-                              "upcoming": [["id": 201, "auto_at": now + 7200, "status": "grabbed", "username": "dailyform"]]] as [String: Any])
+                let users = ["citynotes", "dailyform", "smallwins", "citynotes"]
+                let views = [88_000, 41_000, 23_000, 15_000]
+                let outliers = [6.2, 3.4, 2.1, 1.7]
+                var posts: [[String: Any]] = []
+                for i in 0..<4 {
+                    var p: [String: Any] = ["id": 200 + i, "username": users[i], "caption": "An invented caption for the demo."]
+                    p["thumb"] = NSNull()
+                    p["views"] = views[i]
+                    p["outlier"] = outliers[i]
+                    p["status"] = i == 1 ? "grabbed" : "new"
+                    p["kind"] = "reel"
+                    p["posted_at"] = now - Double(i + 1) * 20000
+                    p["post_state"] = i == 1 ? "scheduled" as Any : NSNull() as Any
+                    p["post_at"] = now + 7200
+                    posts.append(p)
+                }
+                let a1: [String: Any] = ["id": 1, "username": "citynotes", "followers": 410_000, "normal_views": 14_000.0, "status": "active", "credit": 1]
+                let a2: [String: Any] = ["id": 2, "username": "dailyform", "followers": 96_000, "normal_views": 12_000.0, "status": "active", "credit": 0]
+                let auto: [String: Any] = ["on": true, "window": 72, "per_day": 10]
+                let up: [String: Any] = ["id": 201, "auto_at": now + 7200, "status": "grabbed", "username": "dailyform"]
+                let out: [String: Any] = ["posts": posts, "accounts": [a1, a2], "auto": auto, "upcoming": [up]]
+                return (200, out)
             case ("GET", "/api/sources"):
-                return (200, [["id": 1, "kind": "youtube", "title": "Market wrap podcast, ep. 212", "status": "rendering", "creator": "A podcast", "clips": 3, "updated_at": now - 300],
-                              ["id": 2, "kind": "youtube", "title": "Training science, ep. 40", "status": "queued", "creator": "Coach show", "updated_at": now - 3000]])
+                let s1: [String: Any] = ["id": 1, "kind": "youtube", "title": "Market wrap podcast, ep. 212", "status": "rendering", "creator": "A podcast", "clips": 3, "updated_at": now - 300]
+                let s2: [String: Any] = ["id": 2, "kind": "youtube", "title": "Training science, ep. 40", "status": "queued", "creator": "Coach show", "updated_at": now - 3000]
+                let srcs: [[String: Any]] = [s1, s2]
+                return (200, srcs)
             case ("GET", "/api/creators"):
-                return (200, [["id": 1, "name": "A podcast", "kind": "podcast", "status": "active", "sources": 41, "views": 120_000],
-                              ["id": 2, "name": "Coach show", "kind": "podcast", "status": "active", "sources": 22, "views": 40_000],
-                              ["id": 3, "name": "Late stream", "kind": "streamer", "status": "paused", "sources": 9, "views": 3_100]])
+                let c1: [String: Any] = ["id": 1, "name": "A podcast", "kind": "podcast", "status": "active", "sources": 41, "views": 120_000]
+                let c2: [String: Any] = ["id": 2, "name": "Coach show", "kind": "podcast", "status": "active", "sources": 22, "views": 40_000]
+                let c3: [String: Any] = ["id": 3, "name": "Late stream", "kind": "streamer", "status": "paused", "sources": 9, "views": 3_100]
+                let crs: [[String: Any]] = [c1, c2, c3]
+                return (200, crs)
             default: return (200, ["ok": true])
             }
         }
