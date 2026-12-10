@@ -5,7 +5,7 @@ import Foundation
 enum LearnDemoParts {
     typealias Part = (_ method: String, _ path: String, _ query: [String: String], _ body: Any?) -> (Int, Any)?
     static let parts: [Part] = [
-        // filled in as each area lands: LearnDemoWork.handle, LearnDemoQuiz.handle, ...
+        LearnDemoWork.handle, LearnDemoQuiz.handle, LearnDemoWriter.handle, LearnDemoMail.handle, LearnDemoDash.handle,
     ]
     static func handle(_ m: String, _ p: String, _ q: [String: String], _ b: Any?) -> (Int, Any)? {
         for part in parts { if let r = part(m, p, q, b) { return r } }

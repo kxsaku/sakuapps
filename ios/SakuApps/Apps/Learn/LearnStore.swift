@@ -3,10 +3,9 @@ import SwiftUI
 /// SakuLearn: Canvas courses, due dates, grades and inbox, read through the SakuLearn server
 /// (~/sakulearn, Flask :5557 behind Caddy :5558).
 ///
-/// Deliberately READ-ONLY toward Canvas. This app never submits, posts, replies, starts a quiz,
-/// uploads, or launches a tool. Anything like that opens the real Canvas page instead, so the only
-/// thing that can ever change on Canvas is what the user does there themselves.
-/// The only writes are SakuLearn-local: PIN sign-in/out and "Sync now" (Canvas reads into the local DB).
+/// A full 1:1 port of the SakuLearn web app: everything it can do (submit, post, reply, quizzes, AI writer,
+/// automation, settings) is here too, through the same server endpoints. Feature areas extend this store in
+/// their own files (LearnWork, LearnQuiz, LearnWriter, LearnMail, LearnKnowledge, LearnSettings2, LearnDash...).
 @MainActor
 final class LearnStore: ObservableObject {
     static let host = "sakulearn.saku.local"

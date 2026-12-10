@@ -43,7 +43,19 @@ enum LearnTab: Hashable { case today, courses, calendar, grades, inbox }
 enum LearnRoute: Hashable {
     case assignment(Int)
     case course(Int)
+    case courseAnnouncement(Int, Int)
     case conversation(Int, String)
+    case quiz(Int, Int, Int?)
+    case link(LWorkLink)
+    case knowledge
+    case humanizer
+}
+
+/// The AI writer opened full screen from an assignment.
+struct LearnWriterTarget: Identifiable, Hashable {
+    let id: Int
+    let name: String?
+    let type: String
 }
 
 struct LearnTabs: View {
@@ -51,47 +63,185 @@ struct LearnTabs: View {
     let goHome: () -> Void
     @State private var tab: LearnTab = .today
     @State private var paths: [LearnTab: [LearnRoute]] = [:]
+    @State private var searchOpen = false
+    @State private var settingsOpen = false
+    @State private var settingsTab = "general"
+    @State private var writer: LearnWriterTarget?
+    @State private var lifecycle: LCourse?
+    @State private var needsSetup = false
+    @State private var safari: IdentifiedURL?
     @Environment(\.appAccent) private var accent
 
     var body: some View {
         TabView(selection: $tab) {
-            stack(.today) { LearnToday(store: store, goHome: goHome) }
-                .tabItem { Label("Today", systemImage: "sun.max") }.tag(LearnTab.today)
-            stack(.courses) { LearnCourses(store: store, goHome: goHome) }
-                .tabItem { Label("Courses", systemImage: "books.vertical") }.tag(LearnTab.courses)
-            stack(.calendar) { LearnCalendar(store: store, goHome: goHome) }
-                .tabItem { Label("Calendar", systemImage: "calendar") }.tag(LearnTab.calendar)
-            stack(.grades) { LearnGrades(store: store, goHome: goHome) }
-                .tabItem { Label("Grades", systemImage: "chart.bar") }.tag(LearnTab.grades)
-            stack(.inbox) { LearnInbox(store: store, goHome: goHome) }
-                .tabItem { Label("Inbox", systemImage: "tray") }.tag(LearnTab.inbox)
-                .badge(store.unread)
+            stack(.today) {
+                LDashTodayScreen(store: store, openAssignment: { push(.today, .assignment($0)) },
+                                 openCourse: { push(.today, .course($0)) },
+                                 openAnnouncement: { c, a in push(.today, .courseAnnouncement(c, a)) },
+                                 openGrades: { tab = .grades })
+                    .toolbar { rootToolbar(.today) }
+            }
+            .tabItem { Label("Today", systemImage: "sun.max") }.tag(LearnTab.today)
+            stack(.courses) {
+                LearnCourses(store: store, goHome: goHome)
+            }
+            .tabItem { Label("Courses", systemImage: "books.vertical") }.tag(LearnTab.courses)
+            stack(.calendar) {
+                LDashCalendarScreen(store: store, openAssignment: { push(.calendar, .assignment($0)) })
+                    .toolbar { rootToolbar(.calendar) }
+            }
+            .tabItem { Label("Calendar", systemImage: "calendar") }.tag(LearnTab.calendar)
+            stack(.grades) {
+                LDashGradesScreen(store: store, openCourse: { push(.grades, .course($0)) },
+                                  openAssignment: { push(.grades, .assignment($0)) })
+                    .toolbar { rootToolbar(.grades) }
+            }
+            .tabItem { Label("Grades", systemImage: "chart.bar") }.tag(LearnTab.grades)
+            stack(.inbox) {
+                LMailInboxScreen(store: store)
+                    .toolbar { rootToolbar(.inbox) }
+            }
+            .tabItem { Label("Inbox", systemImage: "tray") }.tag(LearnTab.inbox)
+            .badge(store.unread)
         }
         .tint(accent)
-        .onAppear {
-            guard Demo.isOn, let s = Demo.screen else { return }
-            switch s {
-            case "learn.assignment": paths[.today] = [.assignment(9101)]
-            case "learn.courses": tab = .courses
-            case "learn.course": tab = .courses; paths[.courses] = [.course(501)]
-            case "learn.calendar": tab = .calendar
-            case "learn.grades": tab = .grades
-            case "learn.inbox": tab = .inbox
-            case "learn.thread": tab = .inbox; paths[.inbox] = [.conversation(77, "Final project rubric")]
-            default: break
+        .overlay(alignment: .bottomTrailing) { LQuizJobsWidget(store: store).padding(.bottom, 56) }
+        .sheet(isPresented: $searchOpen) { LearnSearch(store: store, open: { push(tab, $0) }) }
+        .sheet(isPresented: $settingsOpen) { LSetSheet(store: store, tab: settingsTab) }
+        .sheet(item: $lifecycle) { c in
+            NavigationStack {
+                LSetCourseLifecycle(store: store, course: c, onChanged: { Task { await store.refresh(force: true) } })
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { lifecycle = nil } } }
             }
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Palette.bg)
         }
+        .sheet(item: $safari) { SafariSheet(url: $0.url).ignoresSafeArea() }
+        .fullScreenCover(item: $writer) { w in
+            LWriterScreen(store: store, assignmentId: w.id, assignmentName: w.name, assignmentType: w.type,
+                          onPosted: { Task { await store.refresh(force: true) } })
+        }
+        .fullScreenCover(isPresented: $needsSetup) {
+            NavigationStack { LSetSetupScreen(store: store, onDone: { needsSetup = false; Task { await store.refresh(force: true) } }) }
+        }
+        .task {
+            if !Demo.isOn, await store.settingsSetupComplete() == false { needsSetup = true }
+        }
+        .onAppear { if Demo.isOn, let s = Demo.screen { openDemo(s) } }
+    }
+
+    @ToolbarContentBuilder
+    private func rootToolbar(_ t: LearnTab) -> some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button { searchOpen = true } label: { Image(systemName: "magnifyingglass") }
+                .accessibilityLabel("Search")
+            Menu {
+                Button { push(t, .knowledge) } label: { Label("Knowledge Base", systemImage: "brain") }
+                Button { push(t, .humanizer) } label: { Label("Humanizer", systemImage: "wand.and.stars") }
+                Divider()
+                Button { settingsTab = "general"; settingsOpen = true } label: { Label("Settings", systemImage: "gearshape") }
+            } label: { Image(systemName: "ellipsis.circle") }
+            .accessibilityLabel("More")
+        }
+    }
+
+    private func push(_ t: LearnTab, _ r: LearnRoute) {
+        paths[t, default: []].append(r)
+    }
+
+    private func follow(_ t: LearnTab, _ l: LWorkLink) {
+        switch l {
+        case .external(let u): safari = IdentifiedURL(url: u)
+        case .assignment(let id): push(t, .assignment(id))
+        case .module(let c): push(t, .course(c))
+        default: push(t, .link(l))
+        }
+    }
+
+    private func moduleItem(_ t: LearnTab, course: Int, _ item: LModule.Item) {
+        if let l = LWorkRouter.moduleItem(item, pageUrl: item.page_url, courseId: course, assignments: []) { follow(t, l) }
+        else if let s = item.html_url, let u = URL(string: s) { safari = IdentifiedURL(url: u) }
+    }
+
+    private func takeQuiz(_ t: LearnTab) -> (Int, Int, Int) -> Void {
+        { c, q, a in push(t, .quiz(c, q, a)) }
+    }
+
+    private func aiWrite(_ a: LWorkAssignment, _ kind: String) {
+        writer = LearnWriterTarget(id: a.id, name: a.name, type: kind)
+    }
+
+    private func course(_ t: LearnTab, _ id: Int, highlight: Int? = nil) -> some View {
+        LDashCourseScreen(store: store, courseId: id,
+                          openAssignment: { push(t, .assignment($0)) },
+                          openDiscussion: { c, d in push(t, .link(.discussion(courseId: c, topicId: d))) },
+                          onModuleItem: { moduleItem(t, course: id, $0) },
+                          onLifecycle: { lifecycle = $0 },
+                          highlightAnnouncement: highlight)
     }
 
     private func stack<V: View>(_ t: LearnTab, @ViewBuilder _ v: () -> V) -> some View {
         NavigationStack(path: Binding(get: { paths[t] ?? [] }, set: { paths[t] = $0 })) {
-            v().navigationDestination(for: LearnRoute.self) { r in
-                switch r {
-                case .assignment(let id): AssignmentPage(store: store, id: id)
-                case .course(let id): CoursePage(store: store, id: id)
-                case .conversation(let id, let subject): ConversationPage(store: store, id: id, subject: subject)
-                }
-            }
+            v().navigationDestination(for: LearnRoute.self) { r in destination(t, r) }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ t: LearnTab, _ r: LearnRoute) -> some View {
+        switch r {
+        case .assignment(let id):
+            LWorkAssignmentScreen(store: store, assignmentId: id, onTakeQuiz: takeQuiz(t),
+                                  onAIWrite: { a, k in aiWrite(a, k) }, onCanvasLink: { follow(t, $0) })
+        case .course(let id): course(t, id)
+        case .courseAnnouncement(let c, let a): course(t, c, highlight: a)
+        case .conversation(let id, let subject): LMailConversationScreen(store: store, id: id, title: subject)
+        case .quiz(let c, let q, let a): LQuizScreen(store: store, courseId: c, quizId: q, assignmentId: a)
+        case .link(let l):
+            LWorkModuleItemDestination(store: store, link: l, onTakeQuiz: takeQuiz(t),
+                                       onAIWrite: { a, k in aiWrite(a, k) }, onCanvasLink: { follow(t, $0) })
+        case .knowledge: LKnowScreen(store: store)
+        case .humanizer: LHumanizerScreen(store: store)
+        }
+    }
+
+    /// CI screenshots: open the screen named by `-screen`.
+    private func openDemo(_ s: String) {
+        switch s {
+        case "learn.assignment", "learn.work.assignment", "learn.work.study", "learn.work.summary":
+            paths[.today] = [.assignment(9101)]
+        case "learn.work.text": paths[.today] = [.assignment(9104)]
+        case "learn.work.quiz", "learn.quiz.info": paths[.today] = [.assignment(9102)]
+        case "learn.work.tool": paths[.today] = [.assignment(9140)]
+        case "learn.work.graded-discussion": paths[.today] = [.assignment(9106)]
+        case "learn.work.graded": paths[.today] = [.assignment(9120)]
+        case "learn.work.thread": paths[.today] = [.link(.discussion(courseId: 501, topicId: 31))]
+        case "learn.work.page", "learn.work.page-summary":
+            paths[.today] = [.link(.page(courseId: 501, url: "reading-the-art-of-noticing"))]
+        case "learn.work.file": paths[.today] = [.link(.file(courseId: 501, fileId: 7310))]
+        case "learn.quiz", "learn.quiz.take", "learn.quiz.ai", "learn.quiz.ai.running":
+            paths[.today] = [.quiz(502, 77, 9102)]
+        case "learn.writer": writer = LearnWriterTarget(id: 9106, name: nil, type: "discussion")
+        case "learn.writer.essay": writer = LearnWriterTarget(id: 9101, name: nil, type: "essay")
+        case "learn.writer.start": writer = LearnWriterTarget(id: 9104, name: nil, type: "essay")
+        case "learn.writer.processing": writer = LearnWriterTarget(id: 9108, name: nil, type: "discussion")
+        case "learn.writer.input": writer = LearnWriterTarget(id: 9107, name: nil, type: "discussion")
+        case "learn.writer.error": writer = LearnWriterTarget(id: 9105, name: nil, type: "discussion")
+        case "learn.humanizer", "learn.humanizer.new": paths[.today] = [.humanizer]
+        case "learn.know": paths[.today] = [.knowledge]
+        case "learn.courses": tab = .courses
+        case "learn.course", "learn.course2": tab = .courses; paths[.courses] = [.course(501)]
+        case "learn.course.lifecycle": tab = .courses; paths[.courses] = [.course(480)]
+        case "learn.calendar", "learn.calendar2": tab = .calendar
+        case "learn.grades", "learn.grades2": tab = .grades
+        case "learn.inbox", "learn.mail.inbox": tab = .inbox
+        case "learn.mail.drafts": UserDefaults.standard.set("drafts", forKey: "learn.inbox.scope"); tab = .inbox
+        case "learn.thread", "learn.mail.thread": tab = .inbox; paths[.inbox] = [.conversation(77, "Final project rubric")]
+        case "learn.settings": settingsOpen = true
+        case "learn.settings.data": settingsTab = "data"; settingsOpen = true
+        case "learn.settings.about": settingsTab = "about"; settingsOpen = true
+        case "learn.setup": needsSetup = true
+        default: break
         }
     }
 }

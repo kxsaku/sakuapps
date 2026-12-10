@@ -223,6 +223,7 @@ struct LModule: Decodable, Identifiable {
         let html_url: String?
         let external_url: String?
         let content_id: Int?
+        let page_url: String?
         let completed: FlexBool?
     }
     let id: Int

@@ -902,6 +902,7 @@ struct ConversationPage: View {
 
 struct LearnSearch: View {
     @ObservedObject var store: LearnStore
+    var open: (LearnRoute) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var q = ""
     @State private var result: LSearch?
@@ -931,19 +932,19 @@ struct LearnSearch: View {
                         if let a = r.assignments, !a.isEmpty {
                             SectionLabel(text: "Assignments")
                             ForEach(a) { h in
-                                NavigationLink(value: LearnRoute.assignment(h.id)) { hit(h, sub: LTime.due(LTime.parse(h.due_at))) }.buttonStyle(.plain)
+                                Button { go(.assignment(h.id)) } label: { hit(h, sub: LTime.due(LTime.parse(h.due_at))) }.buttonStyle(.plain)
                             }
                         }
                         if let a = r.announcements, !a.isEmpty {
                             SectionLabel(text: "Announcements")
                             ForEach(a) { h in
-                                NavigationLink(value: LearnRoute.course(h.course_id ?? 0)) { hit(h, sub: LTime.ago(h.posted_at)) }.buttonStyle(.plain)
+                                Button { go(.courseAnnouncement(h.course_id ?? 0, h.id)) } label: { hit(h, sub: LTime.ago(h.posted_at)) }.buttonStyle(.plain)
                             }
                         }
                         if let a = r.modules, !a.isEmpty {
                             SectionLabel(text: "Modules")
                             ForEach(a) { h in
-                                NavigationLink(value: LearnRoute.course(h.course_id ?? 0)) { hit(h, sub: "Module") }.buttonStyle(.plain)
+                                Button { go(.course(h.course_id ?? 0)) } label: { hit(h, sub: "Module") }.buttonStyle(.plain)
                             }
                         }
                     }
@@ -955,18 +956,16 @@ struct LearnSearch: View {
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .navigationDestination(for: LearnRoute.self) { r in
-                switch r {
-                case .assignment(let id): AssignmentPage(store: store, id: id)
-                case .course(let id): CoursePage(store: store, id: id)
-                case .conversation(let id, let s): ConversationPage(store: store, id: id, subject: s)
-                }
-            }
         }
         .presentationBackground(Palette.bg)
         .onAppear {
             if Demo.isOn, Demo.screen == "learn.search" { q = "essay"; Task { await run() } } else { focused = true }
         }
+    }
+
+        private func go(_ r: LearnRoute) {
+        dismiss()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { open(r) }
     }
 
     private func run() async {

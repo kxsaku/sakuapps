@@ -580,6 +580,21 @@ struct ClipsQueue: View {
     @AppStorage("clips.queueOpen") private var queueOpen = false
     @AppStorage("clips.schedOpen") private var schedOpen = false
 
+    @ViewBuilder private func loadedTop(_ q: CQueue) -> some View {
+        autoCard(q.auto)
+        burstCard(q)
+        if !q.sending.isEmpty { timed("Posting now", q.sending, now: true, open: .constant(true)) }
+        let scheduledTitle: String = "Scheduled (" + String(q.scheduled.count) + ")"
+        if !q.scheduled.isEmpty { timed(scheduledTitle, q.scheduled, now: false, open: $schedOpen) }
+    }
+
+    @ViewBuilder private func loadedBottom(_ q: CQueue) -> some View {
+        if let subs = q.submissions, !subs.isEmpty { submissions(subs) }
+        if let tap = q.tap, !tap.isEmpty { goLive(tap) }
+        upNext(q)
+        recent(q.recent)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
@@ -587,14 +602,8 @@ struct ClipsQueue: View {
                     .font(Type_.callout).foregroundStyle(Palette.text2)
                 if let error { Banner(tone: .bad, text: error) }
                 if let q {
-                    autoCard(q.auto)
-                    burstCard(q)
-                    if !q.sending.isEmpty { timed("Posting now", q.sending, now: true, open: .constant(true)) }
-                    if !q.scheduled.isEmpty { timed("Scheduled (\(q.scheduled.count))", q.scheduled, now: false, open: $schedOpen) }
-                    if let subs = q.submissions, !subs.isEmpty { submissions(subs) }
-                    if let tap = q.tap, !tap.isEmpty { goLive(tap) }
-                    upNext(q)
-                    recent(q.recent)
+                    loadedTop(q)
+                    loadedBottom(q)
                 } else if error == nil {
                     LoadingBlock(height: 140)
                     LoadingBlock(height: 220)
