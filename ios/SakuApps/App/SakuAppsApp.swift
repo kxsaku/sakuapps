@@ -37,7 +37,7 @@ struct SakuAppsApp: App {
 /// Face ID once to open SakuApps; again only after 5 minutes in the background.
 @MainActor
 final class AppLock: ObservableObject {
-    @Published var unlocked = Demo.isOn
+    @Published var unlocked = Demo.isOn && Demo.screen != "lock" && Demo.screen != "lock.tour"
     @Published var failed: String?
     private var backgroundedAt: Date?
     private var inFlight = false
