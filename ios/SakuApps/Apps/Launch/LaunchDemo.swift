@@ -2,6 +2,18 @@ import Foundation
 
 /// Synthetic SakuLaunch server for demo mode: invented session names, nothing real.
 enum LaunchDemo {
+    static let modelOptions: [[String: String]] = [
+        ["id": "claude-opus-5-5", "label": "Opus 5.5", "family": "Opus", "note": "Most capable Opus"],
+        ["id": "claude-fable-5-2", "label": "Fable 5.2", "family": "Fable", "note": "Newest Fable"],
+        ["id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "family": "Sonnet", "note": "Fast and capable"],
+        ["id": "claude-haiku-5-5", "label": "Haiku 5.5", "family": "Haiku", "note": "Fastest"],
+        ["id": "claude-opus-4-6", "label": "Opus 4.6", "family": "Opus", "note": "Previous Opus"],
+        ["id": "claude-sonnet-4-6", "label": "Sonnet 4.6", "family": "Sonnet", "note": "Previous Sonnet"],
+        ["id": "claude-opus-4-5", "label": "Opus 4.5", "family": "Opus", "note": "Retires Jan 22, 2027"],
+        ["id": "claude-haiku-4-5", "label": "Haiku 4.5", "family": "Haiku", "note": "Previous Haiku"],
+    ]
+    static var modelIds: [String] { modelOptions.compactMap { $0["id"] } }
+
     static func install() {
         guard Demo.isOn else { return }
         let now = Demo.fixedNow.timeIntervalSince1970 * 1000
@@ -16,12 +28,13 @@ enum LaunchDemo {
         Demo.register(host: LaunchStore.host) { method, path, _, body in
             switch (method, path) {
             case ("GET", "/api/status"):
-                return (200, ["unlocked": true, "has_pin": true, "default_model": "opus", "default_cwd": "/home/saku",
-                              "models": ["opus", "sonnet", "haiku"],
+                return (200, ["unlocked": true, "has_pin": true, "default_model": "claude-opus-5-5", "default_cwd": "/home/saku",
+                              "models": Self.modelIds, "model_options": Self.modelOptions,
                               "claude_auth": ["state": "ok", "ok": true, "dispatchable": true,
                                               "message": "Logged in, 21 days left.", "days_left": 21.0] as [String: Any]]
                        as [String: Any])
             case ("GET", "/api/sessions"): return (200, ["sessions": sessions])
+            case ("POST", "/api/settings/model"): return (200, ["ok": true] as [String: Any])
             case ("POST", "/api/device/challenge"): return (200, ["challenge": "demo"])
             case ("POST", "/api/device/verify"): return (200, ["ok": true, "ticket": "demo"] as [String: Any])
             case ("POST", "/api/dispatch"), ("POST", "/api/sessions"):

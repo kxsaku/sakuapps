@@ -73,15 +73,16 @@ struct BookCover: View {
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tint)
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
-            } else {
-                Image(systemName: "book.closed").font(.system(size: 22, weight: .regular)).foregroundStyle(Palette.text3)
+        tint
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill().transition(.opacity)
+                } else {
+                    Image(systemName: "book.closed").font(.system(size: 22, weight: .regular)).foregroundStyle(Palette.text3)
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .task(id: path) {
             guard let path else { return }
             if let c = store.images.cached(path) { image = c; return }
@@ -139,6 +140,7 @@ struct LibraryView: View {
         .background(Palette.bg)
         .refreshable { await store.loadLibrary() }
         .navigationTitle("Library")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: Int.self) { BookDetailView(store: store, seriesId: $0) }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) }
@@ -461,6 +463,7 @@ struct FindView: View {
         .scrollDismissesKeyboard(.immediately)
         .background(Palette.bg)
         .navigationTitle("Find books")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .sheet(item: $picked) { b in ReleasesSheet(store: store, found: b, showDownloads: showDownloads) }
         .task {
@@ -627,6 +630,7 @@ struct BooksDownloads: View {
         }
         .background(Palette.bg)
         .navigationTitle("Downloads")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await store.refreshTasks() }
         .task {

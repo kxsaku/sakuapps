@@ -171,6 +171,17 @@ final class LaunchStore: ObservableObject {
         await loadSessions()
     }
 
+    /// The model one-tap Dispatch uses (kept on the server).
+    func setDefaultModel(_ id: String) async -> Bool {
+        do {
+            try await api.raw("POST", "api/settings/model", json: ["model": id])
+            if let s: LaunchStatus = try? await api.get("api/status") { status = s }
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            toaster.show("Dispatch now starts \(status?.label(id) ?? id)", tone: .ok)
+            return true
+        } catch { report(error); return false }
+    }
+
     func devices() async -> [DeviceRow] {
         (try? await api.get("api/device/keys", as: DeviceList.self).devices) ?? []
     }

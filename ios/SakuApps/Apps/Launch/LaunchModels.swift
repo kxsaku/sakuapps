@@ -17,7 +17,31 @@ struct LaunchStatus: Codable, Equatable {
     let default_model: String
     let default_cwd: String
     let models: [String]
+    let model_options: [ModelOption]?
     let claude_auth: ClaudeAuth
+
+    /// Choices to show: the server's labelled list, else its bare ids.
+    var choices: [ModelOption] {
+        if let o = model_options, !o.isEmpty { return o }
+        return models.map { ModelOption(id: $0, label: $0.capitalized, family: $0.capitalized, note: nil) }
+    }
+    func label(_ id: String) -> String {
+        if let o = choices.first(where: { $0.id == id }) { return o.label }
+        switch id {
+        case "opus": return "Newest Opus"
+        case "fable": return "Newest Fable"
+        case "sonnet": return "Newest Sonnet"
+        case "haiku": return "Newest Haiku"
+        default: return id
+        }
+    }
+}
+
+struct ModelOption: Codable, Equatable, Identifiable, Hashable {
+    let id: String
+    let label: String
+    let family: String
+    let note: String?
 }
 
 struct TmuxSession: Codable, Identifiable, Equatable {

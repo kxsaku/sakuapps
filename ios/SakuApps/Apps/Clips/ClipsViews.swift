@@ -217,6 +217,7 @@ struct ClipsToday: View {
         }
         .background(Palette.bg)
         .navigationTitle("SakuClips")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: ClipsMoreRoute.self) { ClipsMoreDestination(store: store, route: $0) }
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await store.loadOverview(); works = try? await store.works() }
@@ -376,6 +377,7 @@ struct ClipsQueue: View {
         }
         .background(Palette.bg)
         .navigationTitle("Posting")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await load() }
         .task(id: store.stamp) { await load() }
@@ -699,6 +701,7 @@ struct ClipsCreate: View {
         .scrollDismissesKeyboard(.immediately)
         .background(Palette.bg)
         .navigationTitle("Create a clip")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await load() }
         .task(id: store.stamp) { await load() }

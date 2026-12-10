@@ -128,8 +128,10 @@ struct ReviewList: View {
         .sheet(item: $open, onDismiss: { Task { await load(); await store.loadReviewCount() } }) { it in
             AuditionSheet(store: store, item: it)
         }
-        .onChange(of: list?.count) { _, _ in
-            if Demo.isOn, Demo.screen == "music.review", open == nil, let f = list?.first { open = f }
+        .task(id: list?.count) {
+            guard Demo.isOn, Demo.screen == "music.review", open == nil, let f = list?.first else { return }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            open = f
         }
     }
 

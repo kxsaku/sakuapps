@@ -125,7 +125,7 @@ struct LaunchHome: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button { newOpen = true } label: { Label("New session with options", systemImage: "slider.horizontal.3") }
-                    Button { settingsOpen = true } label: { Label("Devices and activity", systemImage: "list.bullet.rectangle") }
+                    Button { settingsOpen = true } label: { Label("Settings", systemImage: "gearshape") }
                 } label: {
                     Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).frame(width: 44, height: 44)
                 }
@@ -211,7 +211,7 @@ private struct DispatchCard: View {
             .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous)
                 .strokeBorder(busy ? accent : .clear, lineWidth: 1.5))
         }
-        .buttonStyle(PressScale())
+        .buttonStyle(PressScale(amount: 0.98))
         .disabled(busy || blocked)
         .animation(Motion.standard, value: store.phase)
         .onChange(of: store.phase) { _, p in if p == .starting { started = Date() } }
@@ -229,18 +229,10 @@ private struct DispatchCard: View {
         switch store.phase {
         case .idle:
             guard let s = store.status else { return " " }
-            return "\(s.default_model.capitalized) in \(s.default_cwd.replacingOccurrences(of: "/home/saku", with: "~"))"
+            return "\(s.label(s.default_model)) in \(s.default_cwd.replacingOccurrences(of: "/home/saku", with: "~"))"
         case .verifying: return "Confirm on this iPhone"
         case .starting: return "Claude is starting on docker-host… \(Int(now.timeIntervalSince(started))) s"
         }
-    }
-}
-
-struct PressScale: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(Motion.quick, value: configuration.isPressed)
     }
 }
 
@@ -323,7 +315,7 @@ struct NewSessionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appAccent) private var accent
     @State private var name = ""
-    @State private var model = "opus"
+    @State private var model = "claude-opus-5-5"
     @State private var cwd = "/home/saku"
 
     var body: some View {
@@ -333,19 +325,9 @@ struct NewSessionSheet: View {
                     Text("New session").font(Type_.display).foregroundStyle(Palette.text)
                     Card {
                         SectionLabel(text: "Model")
-                        HStack(spacing: Space.s) {
-                            ForEach(store.status?.models ?? ["opus", "sonnet", "haiku"], id: \.self) { m in
-                                Button { withAnimation(Motion.quick) { model = m } } label: {
-                                    Text(m.capitalized).font(Type_.callout.weight(.medium))
-                                        .foregroundStyle(model == m ? Palette.bg : Palette.text)
-                                        .frame(maxWidth: .infinity, minHeight: 40)
-                                        .background(model == m ? accent : Palette.surface2,
-                                                    in: RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        Divider().overlay(Palette.line)
+                        ModelGrid(options: store.status?.choices ?? [], selection: $model)
+                    }
+                    Card {
                         field("Folder", text: $cwd, placeholder: "/home/saku")
                         Divider().overlay(Palette.line)
                         field("Name", text: $name, placeholder: "Automatic")
@@ -391,10 +373,30 @@ struct LaunchSettings: View {
     @State private var devices: [DeviceRow]?
     @State private var audit: [AuditRow]?
     @State private var confirmUnlink = false
+    @State private var pendingModel: String?
+    @State private var savingModel = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
+                Card {
+                    SectionLabel(text: "Dispatch model")
+                    Text("The model the big Dispatch button starts. New session can still pick any model.")
+                        .font(Type_.caption).foregroundStyle(Palette.text3).fixedSize(horizontal: false, vertical: true)
+                    if let s = store.status {
+                        ModelGrid(options: s.choices, selection: Binding(
+                            get: { pendingModel ?? s.default_model },
+                            set: { m in
+                                guard m != s.default_model, !savingModel else { return }
+                                pendingModel = m; savingModel = true
+                                Task {
+                                    _ = await store.setDefaultModel(m)
+                                    pendingModel = nil; savingModel = false
+                                }
+                            }))
+                        .opacity(savingModel ? 0.6 : 1)
+                    } else { Placeholder(height: 120) }
+                }
                 Card {
                     SectionLabel(text: "Linked iPhones")
                     if let devices {
@@ -434,7 +436,8 @@ struct LaunchSettings: View {
         }
         .scrollIndicators(.hidden)
         .background(Palette.bg)
-        .navigationTitle("Devices and activity")
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Unlink this iPhone?", isPresented: $confirmUnlink, titleVisibility: .visible) {
             Button("Unlink", role: .destructive) { Task { await store.unlinkThisPhone() } }
         } message: { Text("You'll need your SakuLaunch passkey to link it again.") }
@@ -454,6 +457,58 @@ struct LaunchSettings: View {
         case "passkey.add": return "Passkey added"
         case "passkey.remove": return "Passkey removed"
         default: return a
+        }
+    }
+}
+
+
+// MARK: - Model picker
+
+/// Every Claude model the server offers, two to a row, grouped visually by family colour.
+struct ModelGrid: View {
+    let options: [ModelOption]
+    @Binding var selection: String
+    @Environment(\.appAccent) private var accent
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.s), GridItem(.flexible(), spacing: Space.s)], spacing: Space.s) {
+            ForEach(options) { o in
+                let on = selection == o.id
+                Button { withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { selection = o.id } } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Circle().fill(Self.tint(o.family)).frame(width: 7, height: 7)
+                            Text(o.label).font(Type_.callout.weight(.semibold))
+                                .foregroundStyle(on ? Palette.bg : Palette.text)
+                            Spacer(minLength: 0)
+                            if on {
+                                Image(systemName: "checkmark").font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(Palette.bg).transition(.scale.combined(with: .opacity))
+                            }
+                        }
+                        Text(o.note ?? o.family).font(Type_.caption)
+                            .foregroundStyle(on ? Palette.bg.opacity(0.75) : Palette.text3)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, Space.m).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(on ? accent : Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
+                }
+                .buttonStyle(PressScale(amount: 0.97))
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selection)
+    }
+
+    static func tint(_ family: String) -> Color {
+        switch family.lowercased() {
+        case "opus": return Color(hex: 0xE8A87C)
+        case "fable": return Color(hex: 0xC59BF2)
+        case "sonnet": return Color(hex: 0x7CB8E8)
+        case "haiku": return Color(hex: 0x8ED6A0)
+        default: return Palette.text3
         }
     }
 }

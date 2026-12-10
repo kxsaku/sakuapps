@@ -47,6 +47,7 @@ struct ClipsMore: View {
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
         .navigationTitle("More")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: ClipsMoreRoute.self) { ClipsMoreDestination(store: store, route: $0) }
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
     }
@@ -96,6 +97,7 @@ struct ClipsBounce: View {
         }
         .background(Palette.bg)
         .navigationTitle("Bounce")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await load() }
         .task(id: "\(hours)|\(store.stamp)") { await load() }
@@ -256,6 +258,7 @@ struct HeldClips: View {
         }
         .background(Palette.bg)
         .navigationTitle("Held back")
+        .navigationBarTitleDisplayMode(.inline)
         .task { do { rows = try await store.held() } catch { self.error = error.localizedDescription } }
         .sheet(item: $watching) { w in ClipPlayerSheet(store: store, clipId: w.id) }
     }
@@ -281,6 +284,7 @@ struct ClipsLog: View {
         }
         .background(Palette.bg)
         .navigationTitle("Activity")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: level) {
             do { rows = try await store.events(level == "all" ? nil : level); error = nil }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
@@ -311,6 +315,7 @@ struct PipelineList: View {
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
         .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
         .overlay { if rows == nil && error == nil { ProgressView() } }
         .task { do { rows = try await store.pipeline(kind) } catch { self.error = error.localizedDescription } }
     }
@@ -377,6 +382,7 @@ struct ClipsSources: View {
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
         .navigationTitle("Sources")
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear { tab = startOnCreators ? 0 : 1 }
         .task(id: store.stamp) { await load() }
         .refreshable { await load() }
@@ -477,6 +483,7 @@ struct WhatWorks: View {
         }
         .background(Palette.bg)
         .navigationTitle("What works")
+        .navigationBarTitleDisplayMode(.inline)
         .task { do { w = try await store.works() } catch { self.error = error.localizedDescription } }
     }
 
@@ -537,6 +544,7 @@ struct DirectIt: View {
         .scrollDismissesKeyboard(.immediately)
         .background(Palette.bg)
         .navigationTitle("Direct it")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: store.stamp) {
             rows = try? await store.directions()
         }
@@ -593,6 +601,7 @@ struct ClipsInsights: View {
         }
         .background(Palette.bg)
         .navigationTitle("Posted")
+        .navigationBarTitleDisplayMode(.inline)
         .task(id: range) { d = try? await store.posted(range) }
     }
 }
@@ -613,6 +622,7 @@ struct ClipsNotes: View {
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
         .navigationTitle("Standing notes")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Save") {
@@ -649,6 +659,7 @@ struct ClipsSetup: View {
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
         .navigationTitle("Accounts")
+        .navigationBarTitleDisplayMode(.inline)
         .task { a = try? await store.accounts() }
     }
     private func status(_ name: String, _ ok: Bool?, _ detail: String?) -> some View {
