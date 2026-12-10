@@ -420,7 +420,7 @@ struct LaunchSettings: View {
                         if audit.isEmpty { EmptyNote(text: "Nothing yet.") }
                         ForEach(audit.prefix(25)) { a in
                             HStack(alignment: .firstTextBaseline) {
-                                Text(a.action).font(Type_.callout).foregroundStyle(Palette.text)
+                                Text(Self.actionName(a.action)).font(Type_.callout).foregroundStyle(Palette.text)
                                 Text(a.target ?? "").font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1)
                                 Spacer()
                                 Text(Ago.text(Date(timeIntervalSince1970: a.ts / 1000)))
@@ -443,6 +443,17 @@ struct LaunchSettings: View {
             async let a = store.audit()
             devices = await d
             audit = await a
+        }
+    }
+
+    static func actionName(_ a: String) -> String {
+        switch a {
+        case "device.link": return "iPhone linked"
+        case "device.unlink", "device.remove": return "iPhone unlinked"
+        case "device.verify.fail": return "Phone check refused"
+        case "passkey.add": return "Passkey added"
+        case "passkey.remove": return "Passkey removed"
+        default: return a
         }
     }
 }
