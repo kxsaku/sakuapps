@@ -361,11 +361,11 @@ struct HomeView: View {
         DragGesture(minimumDistance: 6, coordinateSpace: .local)
             .onChanged { v in
                 if dragStart == nil {
-                    // Catch the deck exactly where it is on screen, even halfway through a settle.
-                    let now = probe.value
-                    dragStart = now
+                    // Start from the card the deck is on (or settling to). The on-screen probe is not reliable
+                    // on device (it stayed at 0, so every swipe was measured from the first card); `page` is
+                    // the model value and always right.
+                    dragStart = page.rounded()
                     dragIsHorizontal = nil
-                    setPageNow(now)
                 }
                 if dragIsHorizontal == nil, max(abs(v.translation.width), abs(v.translation.height)) > 8 {
                     dragIsHorizontal = abs(v.translation.width) > abs(v.translation.height)
@@ -382,9 +382,18 @@ struct HomeView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { suppressTap = false }
                 guard horizontal, let start else { return }
                 let last = CGFloat(max(apps.count - 1, 0))
-                let from = start.rounded()
-                var target = (start - v.predictedEndTranslation.width / m.pitch).rounded()
-                target = min(max(target, from - 2), from + 2)     // a hard flick moves two cards at most
+                let from = start
+                // One swipe = one card (like iOS paging); speed only decides whether a short swipe counts.
+                let moved = -v.translation.width / m.pitch                 // pages dragged so far
+                let flung = -v.predictedEndTranslation.width / m.pitch     // pages including the flick
+                var target: CGFloat
+                if abs(moved) >= 1.5 {
+                    target = from + (moved > 0 ? 2 : -2)                   // dragged across more than a card
+                } else if abs(moved) > 0.18 || abs(flung) > 0.5 {
+                    target = from + ((abs(moved) > 0.18 ? moved : flung) > 0 ? 1 : -1)   // a normal swipe: next card
+                } else {
+                    target = from                                          // too small: snap back
+                }
                 target = min(max(target, 0), last)
                 let pagesPerSecond = -Double(v.velocity.width / m.pitch)
                 let distance = Double(target - page)

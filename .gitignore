@@ -3,3 +3,4 @@ ios/*.xcodeproj/
 *.ipa
 Payload/
 .DS_Store
+tools/
