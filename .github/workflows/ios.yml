@@ -1,0 +1,137 @@
+name: Build iOS app
+
+# Builds SakuApps on GitHub's free macOS runners (public repo = free minutes).
+#  device:      unsigned SakuApps.ipa (artifact). Published as the "latest" release ONLY when run by hand
+#               with release=true, because atvloadly on docker-host auto-installs every new "latest" release.
+#  screenshots: simulator build in demo mode (synthetic data, no network) -> PNG per screen (artifact).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish the IPA as the 'latest' release (atvloadly installs it on the iPhone)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build
+  cancel-in-progress: true
+
+jobs:
+  device:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"; xcodebuild -version
+      - name: Generate project
+        working-directory: ios
+        run: brew install xcodegen && xcodegen generate
+      - name: Build (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build -project SakuApps.xcodeproj -scheme SakuApps -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            2>&1 | tee build.log | grep -E "error:|warning: .*SakuApps|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Show compile errors
+        if: failure()
+        working-directory: ios
+        run: grep -n -B2 -A6 "error:" build.log | head -300 || true
+      - name: Package IPA
+        run: |
+          APP=ios/build/Build/Products/Release-iphoneos/SakuApps.app
+          test -d "$APP"
+          codesign --force --sign - --timestamp=none "$APP"
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry SakuApps.ipa Payload
+          shasum -a 256 SakuApps.ipa | tee SakuApps.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuApps-${{ github.run_number }}
+          path: |
+            SakuApps.ipa
+            SakuApps.ipa.sha256
+            ios/build.log
+          retention-days: 14
+      - name: Publish as the "latest" release
+        if: github.event_name == 'workflow_dispatch' && inputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest SakuApps.ipa SakuApps.ipa.sha256 \
+            --title "SakuApps build ${{ github.run_number }}" \
+            --notes "Unsigned build from ${{ github.sha }}. Signed and installed by atvloadly on docker-host." \
+            --target "${{ github.sha }}"
+
+  screenshots:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"; xcodebuild -version
+      - name: Generate project
+        working-directory: ios
+        run: brew install xcodegen && xcodegen generate
+      - name: Pick and boot an iPhone Pro Max simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          ios=sorted([k for k in d if "iOS" in k], key=lambda k: [int(x) for x in k.split("iOS-")[-1].split("-")])
+          for k in reversed(ios):
+              for dev in d[k]:
+                  if "Pro Max" in dev["name"]: print(dev["udid"]); sys.exit()
+          ')
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          xcrun simctl list devices | grep "$UDID"
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+      - name: Build for simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build -project SakuApps.xcodeproj -scheme SakuApps -configuration Debug \
+            -sdk iphonesimulator -destination "id=$UDID" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Show compile errors
+        if: failure()
+        working-directory: ios
+        run: grep -n -B2 -A6 "error:" build.log | head -300 || true
+      - name: Capture screens
+        run: |
+          APP=ios/build/Build/Products/Debug-iphonesimulator/SakuApps.app
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 \
+            --cellularMode active --cellularBars 4 --wifiBars 3 || true
+          mkdir -p shots
+          for s in $(cat ios/screens.txt); do
+            xcrun simctl terminate "$UDID" com.saku.sakuapps 2>/dev/null || true
+            xcrun simctl launch "$UDID" com.saku.sakuapps -demo YES -screen "$s"
+            sleep 5
+            xcrun simctl io "$UDID" screenshot "shots/$s.png"
+          done
+          ls -la shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screens-${{ github.run_number }}
+          path: shots
+          retention-days: 30
