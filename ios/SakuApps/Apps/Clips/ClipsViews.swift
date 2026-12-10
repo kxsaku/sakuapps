@@ -596,6 +596,10 @@ struct ClipsQueue: View {
     }
 
     var body: some View {
+        withDialogs(withSheets(page))
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xl) {
                 Text("Approved clips line up in the queue. Auto-posting sends the top one out at each time you pick.")
@@ -617,6 +621,10 @@ struct ClipsQueue: View {
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await load() }
         .task(id: store.stamp) { await load() }
+    }
+
+    private func withSheets<V: View>(_ v: V) -> some View {
+        v
         .sheet(item: $editing) { e in ClipTextSheet(store: store, clipId: e.id) { Task { await load() } } }
         .sheet(item: $watching) { w in ClipPlayerSheet(store: store, clipId: w.id) }
         .sheet(isPresented: $timesOpen) {
@@ -637,6 +645,10 @@ struct ClipsQueue: View {
             Text(confirmAuto == true ? "Clips in the queue will post publicly at your times." :
                     "Nothing posts on its own until you turn it back on.")
         }
+    }
+
+    private func withDialogs<V: View>(_ v: V) -> some View {
+        v
         .confirmationDialog("Post this now?", isPresented: Binding(get: { confirmNow != nil }, set: { if !$0 { confirmNow = nil } }),
                             titleVisibility: .visible, presenting: confirmNow) { c in
             Button("Post now") { act(c.id, "now", ok: "Posting now") }
