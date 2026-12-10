@@ -216,10 +216,18 @@ struct ClipsVoicePicker: View {
     let voices: [String: String]
     @Binding var voice: String
     var body: some View {
-        Picker("Voice", selection: $voice) {
-            ForEach(voices.sorted { $0.value < $1.value }, id: \.key) { e in Text(e.value).tag(e.key) }
+        Menu {
+            Picker("Voice", selection: $voice) {
+                ForEach(voices.sorted { $0.value < $1.value }, id: \.key) { e in Text(e.value).tag(e.key) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(voices[voice] ?? (voice.isEmpty ? "Choose" : voice)).lineLimit(1).truncationMode(.tail)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold))
+            }
+            .font(Type_.callout)
+            .frame(maxWidth: 210, alignment: .trailing)
         }
-        .pickerStyle(.menu)
     }
 }
 

@@ -652,7 +652,7 @@ enum LWorkText {
         h = h.replacingOccurrences(of: "\n", with: "<br/>")
         h = rx(h, "((?:<li>.*?</li>(?:<br/>)?)+)", "<ul>$1</ul>")
         h = replace(h, "<ul>([\\s\\S]*?)</ul>") { m in m.replacingOccurrences(of: "<br/>", with: "") }
-        return "<p>\(h)</p>"
+        return tidyBlocks("<p>\(h)</p>")
     }
 
     /// SummaryModal.jsx markdownToHtml.
@@ -665,7 +665,18 @@ enum LWorkText {
         h = rx(h, "(<li>.*</li>\\n?)+", "<ul>$0</ul>")
         h = h.replacingOccurrences(of: "\n\n", with: "</p><p>")
         h = h.replacingOccurrences(of: "\n", with: "<br/>")
-        return "<p>\(h)</p>"
+        return tidyBlocks("<p>\(h)</p>")
+    }
+
+    /// The web renderers leave <br/> and empty <p> next to headings and lists; a browser collapses most of
+    /// that, WKWebView with our tighter CSS shows it as big gaps. Drop line breaks that touch a block tag.
+    static func tidyBlocks(_ html: String) -> String {
+        var h = html
+        let block = "(?:h[1-6]|ul|ol|li|pre|p)"
+        h = rx(h, "(?:<br/>\\s*)+(</?\(block)\\b)", "$1")
+        h = rx(h, "(</?\(block)\\b[^>]*>)\\s*(?:<br/>\\s*)+", "$1")
+        h = rx(h, "<p>\\s*</p>", "")
+        return h
     }
 
     struct Section: Identifiable { let id: String; let title: String; let body: String }

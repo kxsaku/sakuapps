@@ -1197,7 +1197,7 @@ final class LQuizJobsModel: ObservableObject {
     @Published var tracked: [LQuizTracked] = []
     @Published var data: [String: LQuizJob] = [:]
     @Published var expanded: Set<String> = []
-    @Published var minimized = false
+    @Published var minimized = Demo.isOn && Demo.screen != "learn.quiz.jobs"
     private var prev: [String: String] = [:]
     private var resumed = false
 
@@ -1335,10 +1335,11 @@ struct LQuizJobsWidget: View {
             }
         }
         .frame(maxWidth: 360)
-        .frame(maxHeight: 420, alignment: .bottom)
         .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.l, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: Radius.l, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).strokeBorder(Palette.lineStrong, lineWidth: 1))
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: 420, alignment: .bottom)
     }
 
     private var rows: some View {

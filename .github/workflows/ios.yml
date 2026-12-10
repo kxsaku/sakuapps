@@ -128,6 +128,7 @@ jobs:
             xcrun simctl launch "$UDID" com.saku.sakuapps -demo YES -screen "$s"
             sleep 5
             xcrun simctl io "$UDID" screenshot "shots/$s.png"
+            case "$s" in learn.grades*) sleep 15; xcrun simctl io "$UDID" screenshot "shots/$s-late.png";; esac
           done
           ls -la shots
       - uses: actions/upload-artifact@v4

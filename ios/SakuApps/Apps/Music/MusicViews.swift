@@ -655,7 +655,8 @@ struct MusicExplore: View {
 
     private func heroRow(_ hero: [MAlbumSummary]) -> some View {
         let slides = Array(hero.prefix(6))
-        return TabView(selection: $heroIndex) {
+        return VStack(spacing: Space.s) {
+        TabView(selection: $heroIndex) {
             ForEach(Array(slides.enumerated()), id: \.element.id) { i, a in
                 ZStack(alignment: .bottomLeading) {
                     AsyncImage(url: a.images?.first?.url.flatMap(URL.init(string:))) { p in
@@ -680,8 +681,19 @@ struct MusicExplore: View {
                 .tag(i)
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: .automatic))
-        .frame(height: 260)
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .frame(height: 240)
+        if slides.count > 1 {
+            HStack(spacing: 6) {
+                ForEach(slides.indices, id: \.self) { i in
+                    Capsule().fill(i == heroIndex ? Palette.text : Palette.text3.opacity(0.5))
+                        .frame(width: i == heroIndex ? 16 : 6, height: 6)
+                }
+            }
+            .animation(Motion.standard, value: heroIndex)
+            .accessibilityHidden(true)
+        }
+        }
         .task(id: heroIndex) {
             // Advance every 5 s like the website; a manual swipe restarts the wait.
             guard !Demo.isOn, slides.count > 1 else { return }

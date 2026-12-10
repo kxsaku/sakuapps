@@ -108,3 +108,4 @@ learn.settings.data
 learn.settings.about
 learn.setup
 learn.course.lifecycle
+learn.grades2
