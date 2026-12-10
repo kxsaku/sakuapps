@@ -5,6 +5,7 @@ import SwiftUI
 struct SakuAppsApp: App {
     init() {
         TimeDemo.install()
+        LaunchDemo.install()
         let nav = UINavigationBarAppearance()
         nav.configureWithOpaqueBackground()
         nav.backgroundColor = UIColor(Palette.bg)

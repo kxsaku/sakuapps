@@ -30,7 +30,7 @@ final class APIClient {
         let cfg = URLSessionConfiguration.default
         cfg.httpCookieAcceptPolicy = .always
         cfg.httpShouldSetCookies = true
-        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForRequest = 120         // upper bound; each request sets its own (20 s default)
         cfg.waitsForConnectivity = false
         if Demo.isOn { cfg.protocolClasses = [DemoURLProtocol.self] }
         session = URLSession(configuration: cfg)
@@ -41,8 +41,10 @@ final class APIClient {
     }
 
     @discardableResult
-    func raw(_ method: String, _ path: String, json: Any? = nil, retry: Bool = true) async throws -> (Data, HTTPURLResponse) {
+    func raw(_ method: String, _ path: String, json: Any? = nil, retry: Bool = true,
+             timeout: TimeInterval? = nil) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url(path))
+        req.timeoutInterval = timeout ?? 20
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("SakuApps/1 (iPhone)", forHTTPHeaderField: "User-Agent")
@@ -63,7 +65,7 @@ final class APIClient {
         if http.statusCode == 401 {
             if retry, let reauth {
                 try await reauth()
-                return try await raw(method, path, json: json, retry: false)
+                return try await raw(method, path, json: json, retry: false, timeout: timeout)
             }
             throw APIError.unauthorized
         }
@@ -78,8 +80,9 @@ final class APIClient {
         try decode(try await raw("GET", path).0)
     }
 
-    func send<T: Decodable>(_ method: String, _ path: String, json: Any? = nil, as type: T.Type = T.self) async throws -> T {
-        try decode(try await raw(method, path, json: json).0)
+    func send<T: Decodable>(_ method: String, _ path: String, json: Any? = nil, as type: T.Type = T.self,
+                            timeout: TimeInterval? = nil) async throws -> T {
+        try decode(try await raw(method, path, json: json, timeout: timeout).0)
     }
 
     private func decode<T: Decodable>(_ data: Data) throws -> T {
