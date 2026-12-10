@@ -46,20 +46,33 @@ enum ClipsDemo {
                               "breaking": ["waves": [["id": 3, "title": "Rate decision surprise", "summary": "Markets react to an unexpected cut; clips are being made from three shows.",
                                                       "magnitude": 8, "status": "riding", "first_seen": now - 5000]]]] as [String: Any])
             case ("GET", "/api/queue"):
-                let queued = (0..<5).map { i -> [String: Any] in
-                    ["id": 10 + i, "hook_text": hooks[i], "title": hooks[i], "duration": 28.0 + Double(i * 7),
-                     "at": now + Double(i + 1) * 3600, "platforms": ["youtube", "instagram", "facebook"]] }
-                return (200, ["queued": queued,
-                              "sending": [["clip_id": 30, "title": hooks[5], "platforms": ["youtube"], "errors": ["youtube: timed out, retrying"], "at": now]],
-                              "scheduled": [["clip_id": 31, "title": "Repost from a tracked page", "platforms": ["instagram"], "errors": [String](), "at": now + 9000, "bounce": true]],
-                              "auto": ["on": true, "times": (5...22).map { "\($0):00" }, "days": [0, 1, 2, 3, 4, 5, 6],
-                                       "platforms": ["youtube": true, "instagram": true, "facebook": true],
-                                       "connected": ["youtube": true, "instagram": true, "facebook": true],
-                                       "next": now + 1800, "tz": "America/Los_Angeles"],
-                              "recent": (0..<4).map { i -> [String: Any] in
-                                  ["id": 90 + i, "platform": ["instagram", "youtube", "facebook", "instagram"][i], "url": "https://example.com/p/\(i)",
-                                   "posted_at": now - Double(i + 1) * 2400, "views": [1200, 340, 12, 880][i], "hook_text": hooks[(i + 2) % 6], "clip_id": 20 + i] },
-                              "now": now] as [String: Any])
+                var queued: [[String: Any]] = []
+                for i in 0..<5 {
+                    let row: [String: Any] = ["id": 10 + i, "hook_text": hooks[i], "title": hooks[i], "duration": 28.0 + Double(i * 7),
+                                              "at": now + Double(i + 1) * 3600, "platforms": ["youtube", "instagram", "facebook"]]
+                    queued.append(row)
+                }
+                let sending: [String: Any] = ["clip_id": 30, "title": hooks[5], "platforms": ["youtube"],
+                                              "errors": ["youtube: timed out, retrying"], "at": now]
+                let scheduled: [String: Any] = ["clip_id": 31, "title": "Repost from a tracked page", "platforms": ["instagram"],
+                                                "errors": [String](), "at": now + 9000, "bounce": true]
+                let times: [String] = (5...22).map { "\($0):00" }
+                let auto: [String: Any] = ["on": true, "times": times, "days": [0, 1, 2, 3, 4, 5, 6],
+                                           "platforms": ["youtube": true, "instagram": true, "facebook": true],
+                                           "connected": ["youtube": true, "instagram": true, "facebook": true],
+                                           "next": now + 1800, "tz": "America/Los_Angeles"]
+                let plats = ["instagram", "youtube", "facebook", "instagram"]
+                let views = [1200, 340, 12, 880]
+                var recent: [[String: Any]] = []
+                for i in 0..<4 {
+                    let row: [String: Any] = ["id": 90 + i, "platform": plats[i], "url": "https://example.com/p/\(i)",
+                                              "posted_at": now - Double(i + 1) * 2400, "views": views[i],
+                                              "hook_text": hooks[(i + 2) % 6], "clip_id": 20 + i]
+                    recent.append(row)
+                }
+                let body: [String: Any] = ["queued": queued, "sending": [sending], "scheduled": [scheduled],
+                                           "auto": auto, "recent": recent, "now": now]
+                return (200, body)
             case ("GET", "/api/requests"):
                 return (200, [["id": 3, "at": now - 600, "text": "the part where she explains index funds", "status": "proposed",
                                "stage": NSNull(), "result": ["proposal": ["video": ["title": "Money basics with an expert", "channel": "A podcast",

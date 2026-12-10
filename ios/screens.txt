@@ -31,3 +31,11 @@ clips.create
 clips.bounce
 clips.more
 clips.works
+learn
+learn.assignment
+learn.courses
+learn.course
+learn.calendar
+learn.grades
+learn.inbox
+learn.thread
