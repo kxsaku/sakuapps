@@ -5,3 +5,4 @@
 - Fixes from a client-vs-server contract audit in every app (sign-in error handling, search encoding, SakuLaunch Face ID races, quiz stream handling, and more).
 - Notification taps open the exact SakuTunnel chat or SakuLearn assignment.
 - Repository history cleaned of personal names (code unchanged).
+- Motion videos recorded in CI for frame-by-frame review.
