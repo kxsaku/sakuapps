@@ -140,6 +140,25 @@ jobs:
             case "$s" in learn.grades*|tunnel.chat|tunnel.settings) sleep 15; xcrun simctl io "$UDID" screenshot "shots/$s-late.png";; esac
           done
           ls -la shots
+      - name: Record motion (layout switches, deck, unlock, app open/close)
+        run: |
+          mkdir -p motion
+          for s in home.tour lock.tour home.open; do
+            case "$s" in home.tour) T=32;; lock.tour) T=6;; *) T=14;; esac
+            xcrun simctl terminate "$UDID" com.saku.sakuapps 2>/dev/null || true
+            xcrun simctl io "$UDID" recordVideo --codec=h264 --force "motion/$s.mp4" &
+            REC=$!
+            sleep 1
+            xcrun simctl launch "$UDID" com.saku.sakuapps -demo YES -screen "$s"
+            sleep $T
+            kill -INT $REC; wait $REC || true
+          done
+          ls -la motion
+      - uses: actions/upload-artifact@v4
+        with:
+          name: motion-${{ github.run_number }}
+          path: motion
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: screens-${{ github.run_number }}

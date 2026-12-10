@@ -134,12 +134,35 @@ struct HomeView: View {
             if let n = Int(s.split(separator: ".").last ?? ""), n >= 1 { page = CGFloat(min(n - 1, apps.count - 1)) }
             return
         }
+        if s == "home.tour" { runTour(); return }
         switch s {
         case "home.cards": layoutRaw = HomeLayout.cards.rawValue
         case "home.icons": layoutRaw = HomeLayout.icons.rawValue
         case "home.arrange": layoutRaw = HomeLayout.cards.rawValue; arranging = true
         case "home.inbox": layoutRaw = HomeLayout.list.rawValue; inbox = true
         default: layoutRaw = HomeLayout.list.rawValue
+        }
+    }
+
+    /// CI motion check (screen id home.tour, recorded as video): every one of the 12 layout switches, a switch
+    /// interrupted mid-flight, then the deck paging forward and back.
+    private func runTour() {
+        layoutRaw = HomeLayout.list.rawValue
+        Task { @MainActor in
+            func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }
+            func go(_ l: HomeLayout) { withAnimation(Motion.motion(Motion.home, reduced: reduceMotion)) { layoutRaw = l.rawValue } }
+            await wait(2.0)
+            let map: [Character: HomeLayout] = ["L": .list, "C": .cards, "I": .icons, "D": .deck]
+            for ch in "CDCICLDIDLIL" {
+                if let l = map[ch] { go(l) }
+                await wait(1.6)
+            }
+            go(.deck); await wait(0.22); go(.cards); await wait(0.22); go(.icons); await wait(1.8)
+            go(.deck); await wait(1.6)
+            for p in [1, 2, 3, 2, 0] {
+                withAnimation(Motion.home) { page = CGFloat(p) }
+                await wait(1.2)
+            }
         }
     }
 

@@ -189,6 +189,19 @@ struct RootView: View {
                 if s.hasPrefix("home") { current = nil }
                 else if let a = SakuApp(rawValue: String(s.split(separator: ".").first ?? "")) { current = a }
                 if s == "lock" { lock.unlocked = false }
+                // CI motion checks, recorded as video: the unlock into home, and opening/closing apps from tiles.
+                if s == "lock.tour" {
+                    lock.unlocked = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { lock.unlocked = true }
+                }
+                if s == "home.open" {
+                    let steps: [(Double, SakuApp?)] = [(2.0, .time), (4.0, nil), (5.6, .music), (7.6, nil), (9.2, .learn), (11.2, nil)]
+                    for step in steps {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + step.0) {
+                            if let a = step.1 { openApp(a) } else { goHome() }
+                        }
+                    }
+                }
             } else if let a = SakuApp(rawValue: lastApp), a.isReady {
                 current = a                                       // reopen the app used last
             }
@@ -203,7 +216,7 @@ struct RootView: View {
         .onChange(of: phase) { _, p in
             switch p {
             case .background: lock.didBackground()
-            case .active: if Demo.screen != "lock" { lock.didBecomeActive() }
+            case .active: if Demo.screen != "lock", Demo.screen != "lock.tour" { lock.didBecomeActive() }
             default: break
             }
         }
