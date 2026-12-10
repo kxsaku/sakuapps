@@ -279,10 +279,10 @@ extension LearnStore {
 
     // Dashboard
     func ldashCourseInfo() async throws -> [LDashCourseInfo] {
-        let d: LDashCoursesOnly = try await fetch("api/dashboard", timeout: 45)
+        let d: LDashCoursesOnly = try await fetchKept(LearnStore.dashboardPath, timeout: 45)
         return d.courses
     }
-    func ldashForecast() async throws -> LDashForecast { try await fetch("api/forecast") }
+    func ldashForecast() async throws -> LDashForecast { try await fetchKept("api/forecast") }
 
     /// "Can't actually submit this": local override that moves the item to Locked (POST) or back (DELETE).
     func ldashSetLocked(_ id: Int, _ locked: Bool) async {
@@ -334,13 +334,13 @@ extension LearnStore {
     func ldashQueueCancel(_ id: String) async throws { try await api.raw("DELETE", "api/testout-queue/cancel/\(id)") }
 
     // Course page
-    func ldashCourse(_ id: Int) async throws -> LDashCourseDetail { try await fetch("api/courses/\(id)") }
+    func ldashCourse(_ id: Int) async throws -> LDashCourseDetail { try await fetchKept("api/courses/\(id)") }
     func ldashAckGradeChange(_ id: Int) async throws { try await api.raw("POST", "api/courses/\(id)/grade-change/ack") }
 
     // Grades page
-    func ldashGrades() async throws -> LDashGrades { try await fetch("api/grades") }
-    func ldashAnalytics() async throws -> LDashAnalytics { try await fetch("api/grades/analytics", timeout: 45) }
-    func ldashProductivity() async throws -> LDashProductivity { try await fetch("api/analytics/productivity") }
+    func ldashGrades() async throws -> LDashGrades { try await fetchKept("api/grades") }
+    func ldashAnalytics() async throws -> LDashAnalytics { try await fetchKept("api/grades/analytics", timeout: 45) }
+    func ldashProductivity() async throws -> LDashProductivity { try await fetchKept("api/analytics/productivity") }
     /// Pure computation on the server (database.calculate_target_grades); nothing is written.
     func ldashTarget(course: Int, pct: Double) async throws -> LDashTarget {
         try await ldashDecode("POST", "api/grades/target", json: ["course_id": course, "target_pct": pct])
@@ -837,6 +837,8 @@ struct LDashTodayScreen: View {
     @State private var forecast: LDashForecast?
     @State private var forecastLoading = false
     @State private var courseInfo: [LDashCourseInfo]?
+    @State private var courseInfoFresh = false
+    @State private var forecastFresh = false
     @State private var busyCourse: Int?
 
     init(store: LearnStore, openAssignment: @escaping (Int) -> Void, openCourse: ((Int) -> Void)? = nil,
@@ -846,6 +848,11 @@ struct LDashTodayScreen: View {
         self.openCourse = openCourse
         self.openAnnouncement = openAnnouncement
         self.openGrades = openGrades
+        // Last kept replies: the Courses and Forecast tabs draw at once and refresh in place.
+        _courseInfo = State(initialValue: store.kept(LearnStore.dashboardPath, as: LDashCoursesOnly.self)?.courses)
+        _forecast = State(initialValue: store.kept("api/forecast", as: LDashForecast.self))
+        _readingCounts = State(initialValue: ScreenMemo.get("learn.dash.readingCounts", as: [String: Int].self) ?? [:])
+        _quizCounts = State(initialValue: ScreenMemo.get("learn.dash.quizCounts", as: [String: Int].self) ?? [:])
     }
 
     private var tabBinding: Binding<String> {
@@ -885,7 +892,7 @@ struct LDashTodayScreen: View {
             await store.refresh(force: true)
             countsTick += 1
             if tab == "Courses" { await loadCourseInfo() }
-            if tab == "Forecast" { forecast = nil; await loadForecast() }
+            if tab == "Forecast" { await loadForecast() }
         }
         .navigationTitle("Today")
         .navigationBarTitleDisplayMode(.inline)
@@ -1128,11 +1135,14 @@ struct LDashTodayScreen: View {
                 courseGrid(services, opacity: 0.6)
             }
         }
-        .task { if courseInfo == nil { await loadCourseInfo() } }
+        .task { if courseInfo == nil || !courseInfoFresh { await loadCourseInfo() } }
     }
 
     private func loadCourseInfo() async {
-        if let c = try? await store.ldashCourseInfo() { withAnimation(Motion.standard) { courseInfo = c } }
+        if let c = try? await store.ldashCourseInfo() {
+            courseInfoFresh = true
+            if c != courseInfo { withAnimation(Motion.standard) { courseInfo = c } }
+        }
     }
 
     @ViewBuilder private func finishedSuggestion(_ classes: [LDashCourseInfo]) -> some View {
@@ -1280,14 +1290,16 @@ struct LDashTodayScreen: View {
                 LDashEmpty(text: "No forecast data")
             }
         }
-        .task { if forecast == nil { await loadForecast() } }
+        .task { if forecast == nil || !forecastFresh { await loadForecast() } }
     }
 
     private func loadForecast() async {
         guard !forecastLoading else { return }
         forecastLoading = true
         let f = try? await store.ldashForecast()
-        withAnimation(Motion.standard) { forecast = f; forecastLoading = false }
+        if f != nil { forecastFresh = true }
+        // Keep what's shown when the refresh fails (it may be the kept copy).
+        withAnimation(Motion.standard) { if let f { forecast = f }; forecastLoading = false }
     }
 
     // MARK: automation counts + background run
@@ -1301,8 +1313,8 @@ struct LDashTodayScreen: View {
         async let r = try? await store.ldashReadingsEligible()
         async let q = try? await store.ldashQuizzesEligible()
         let (rr, qq) = await (r, q)
-        if let rr { readingCounts = rr.filter { !$0.value.isEmpty }.mapValues(\.count) }
-        if let qq { quizCounts = qq.filter { !$0.value.isEmpty }.mapValues(\.count) }
+        if let rr { readingCounts = rr.filter { !$0.value.isEmpty }.mapValues(\.count); ScreenMemo.set("learn.dash.readingCounts", readingCounts) }
+        if let qq { quizCounts = qq.filter { !$0.value.isEmpty }.mapValues(\.count); ScreenMemo.set("learn.dash.quizCounts", quizCounts) }
     }
 
     private func checkBackground() async {

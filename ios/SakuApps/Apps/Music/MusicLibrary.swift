@@ -19,6 +19,25 @@ struct MusicLibrary: View {
     @State private var searchResults: [MPlexTrack]?
     @State private var openAlbum: MPlexAlbum?
 
+    init(store: MusicStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        let m = store.library                              // as it was last time (memory, recent also from disk)
+        _tab = State(initialValue: m.tab)
+        _recent = State(initialValue: m.recent)
+        _tracks = State(initialValue: m.tracks)
+        _albums = State(initialValue: m.albums)
+        _artists = State(initialValue: m.artists)
+        _total = State(initialValue: m.total)
+        _page = State(initialValue: m.page)
+    }
+
+    /// Keep what's on screen in the long-lived store.
+    private func remember() {
+        store.library = MusicStore.LibraryMemo(tab: tab, recent: recent, tracks: tracks, albums: albums,
+                                               artists: artists, total: total, page: page)
+    }
+
     private static let tabs: [(String, String)] = [("recent", "Recent"), ("tracks", "Tracks"), ("albums", "Albums"), ("artists", "Artists")]
     private var cardWidth: CGFloat { (UIScreen.main.bounds.width - Space.l * 2 - Space.m) / 2 }
 
@@ -66,7 +85,7 @@ struct MusicLibrary: View {
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
             }
         }
-        .task(id: tab) { await load(reset: true) }
+        .task(id: tab) { store.library.tab = tab; await load(reset: true) }
         .sheet(item: $openAlbum) { PlexAlbumSheet(store: store, album: $0) }
         .task(id: recent?.count) {
             guard Demo.isOn, Demo.screen == "music.library.album", openAlbum == nil, let f = recent?.first else { return }
@@ -205,8 +224,9 @@ struct MusicLibrary: View {
                 withAnimation(Motion.standard) { artists = p.artists ?? []; total = p.total ?? 0 }
             }
             error = nil
+            remember()
         } catch is CancellationError {
-        } catch let e { error = e.localizedDescription }
+        } catch let e { if empty { error = e.localizedDescription } else { store.report(e) } }
     }
 
     private func loadMore() async {
@@ -232,6 +252,7 @@ struct MusicLibrary: View {
                 total = p.total ?? total
             }
             page = next
+            remember()
         } catch { store.report(error) }
     }
 
@@ -352,6 +373,12 @@ struct PlexAlbumSheet: View {
     @State private var error: String?
     @Environment(\.appAccent) private var accent
 
+    init(store: MusicStore, album: MPlexAlbum) {
+        self.store = store
+        self.album = album
+        if let k = album.ratingKey?.value { _detail = State(initialValue: ScreenMemo.get("music.plexalbum.\(k)")) }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -411,9 +438,13 @@ struct PlexAlbumSheet: View {
         .presentationDragIndicator(.visible)
         .task {
             guard let k = album.ratingKey?.value else { error = "Album not found"; return }
-            do { detail = try await store.plexAlbum(k) }
+            do {
+                let d = try await store.plexAlbum(k)
+                detail = d
+                ScreenMemo.set("music.plexalbum.\(k)", d)
+            }
             catch is CancellationError {}
-            catch let e { error = e.localizedDescription }
+            catch let e { if detail == nil { error = e.localizedDescription } }
         }
     }
 

@@ -13,9 +13,16 @@ targets:
       - path: SakuApps
         excludes:
           - "**/Info.plist"
+          - "**/*.entitlements"
+      - path: Shared            # also compiled into the widget (the extension cannot import the app)
+    dependencies:
+      - target: SakuAppsWidget  # embedded in SakuApps.app/PlugIns
     settings:
       base:
         INFOPLIST_FILE: SakuApps/Support/Info.plist
+        # App Group shared with the widget. Impactor reads it from the binary and registers
+        # group.com.saku.sakuapps.<TEAM> (see Shared/WidgetLink.swift).
+        CODE_SIGN_ENTITLEMENTS: SakuApps/Support/SakuApps.entitlements
         GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: com.saku.sakuapps
         PRODUCT_NAME: SakuApps
@@ -30,6 +37,38 @@ targets:
         CODE_SIGN_STYLE: Manual
         DEVELOPMENT_TEAM: ""
         ENABLE_BITCODE: NO
+
+  # SakuLaunch home-screen / Lock Screen widget.
+  SakuAppsWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: SakuAppsWidget
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+      - path: Shared
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        INFOPLIST_FILE: SakuAppsWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.saku.sakuapps.widget
+        PRODUCT_NAME: SakuAppsWidget
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_ENTITLEMENTS: SakuAppsWidget/SakuAppsWidget.entitlements
+        SWIFT_VERSION: "5.0"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        TARGETED_DEVICE_FAMILY: "1"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.2"
+        CODE_SIGN_STYLE: Manual
+        DEVELOPMENT_TEAM: ""
+        ENABLE_BITCODE: NO
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
 
 schemes:
   SakuApps:

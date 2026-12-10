@@ -71,6 +71,13 @@ struct MusicDownloads: View {
     @State private var confirmRetryAll = false
     @Environment(\.appAccent) private var accent
 
+    init(store: MusicStore, goHome: @escaping () -> Void, openHealth: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        self.openHealth = openHealth
+        _history = State(initialValue: ScreenMemo.get("music.history"))
+    }
+
     private var active: [MQueueRow] { store.queue.filter { $0.status == "downloading" } }
     private var waiting: [MQueueRow] { store.queue.filter { $0.status == "pending" }.sorted { $0.id < $1.id } }
     private var held: [MQueueRow] { store.queue.filter { $0.status == "held" } }
@@ -97,7 +104,7 @@ struct MusicDownloads: View {
         .background(Palette.bg)
         .refreshable {
             await store.loadQueue(); await store.loadActivity()
-            if segment == 1 { history = try? await store.history() }
+            if segment == 1 { await loadHistory() }
         }
         .navigationTitle("Downloads")
         .navigationBarTitleDisplayMode(.inline)
@@ -125,11 +132,18 @@ struct MusicDownloads: View {
             }
         }
         .task(id: segment) {
-            if segment == 1 { history = try? await store.history() }
+            if segment == 1 { await loadHistory() }
         }
         .confirmationDialog("Retry \(failed.count) failed downloads?", isPresented: $confirmRetryAll, titleVisibility: .visible) {
             Button("Retry all") { Task { await store.retryAll() } }
         } message: { Text("They go back into the queue and the worker tries every source again.") }
+    }
+
+    /// Keeps what's shown when a refresh fails; remembered for the next visit.
+    private func loadHistory() async {
+        guard let h = try? await store.history() else { return }
+        history = h
+        ScreenMemo.set("music.history", h)
     }
 
     // MARK: queue

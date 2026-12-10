@@ -22,6 +22,15 @@ struct LyricsManager: View {
     @State private var scanRequested = false
     @Environment(\.appAccent) private var accent
 
+    init(store: MusicStore) {
+        self.store = store
+        // Last coverage scan this session: draw it now, refresh in place.
+        let s: MLyricsScan? = ScreenMemo.get("music.lyrics.scan")
+        _scan = State(initialValue: s)
+        _missing = State(initialValue: ScreenMemo.get("music.lyrics.missing", as: [MPlexTrack].self) ?? s?.data?.missing)
+        _blacklist = State(initialValue: ScreenMemo.get("music.lyrics.blacklist", as: [MLyricsBlacklisted].self) ?? [])
+    }
+
     private var job: MLyricsJob? { store.lyricsJob }
     private var running: Bool { job?.isRunning == true }
     private var scanning: Bool { scan?.running == true || scanRequested }
@@ -61,11 +70,12 @@ struct LyricsManager: View {
         .animation(Motion.standard, value: selected.isEmpty)
         .animation(Motion.standard, value: running)
         .onAppear { store.lyricsPageOpen = true }
-        .onDisappear { store.lyricsPageOpen = false }
+        .onDisappear { store.lyricsPageOpen = false; ScreenMemo.set("music.lyrics.missing", missing) }
         .task {
             let s = await store.lyricsScan(force: false)
             apply(s)
             blacklist = await store.lyricsBlacklist()
+            ScreenMemo.set("music.lyrics.blacklist", blacklist)
             await store.pollLyricsJob()
         }
         .task(id: scan?.running == true) {
@@ -95,6 +105,7 @@ struct LyricsManager: View {
         withAnimation(Motion.standard) {
             scan = s
             scanRequested = false
+            ScreenMemo.set("music.lyrics.scan", s)
             if changed || missing == nil, let m = s.data?.missing { missing = m }
         }
     }
@@ -344,6 +355,10 @@ struct TrackDetailSheet: View {
         _preview = ObservedObject(wrappedValue: store.preview)
         self.track = track
         self.navigate = navigate
+        if let l: MTrackLyrics = ScreenMemo.get("music.tracklyrics.\(track.id)") {
+            _lyrics = State(initialValue: l)
+            _loading = State(initialValue: false)
+        }
     }
 
     private var lyricText: String {
@@ -415,7 +430,8 @@ struct TrackDetailSheet: View {
         .task {
             let artist = track.artistLine
             guard !artist.isEmpty else { loading = false; return }
-            lyrics = await store.trackLyrics(artist: artist, title: track.displayTitle, album: track.album?.name, durationMs: track.duration_ms)
+            let l = await store.trackLyrics(artist: artist, title: track.displayTitle, album: track.album?.name, durationMs: track.duration_ms)
+            if let l { lyrics = l; ScreenMemo.set("music.tracklyrics.\(track.id)", l) }
             loading = false
         }
     }

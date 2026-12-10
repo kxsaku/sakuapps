@@ -33,35 +33,136 @@ final class MusicStore: ObservableObject {
 
     private static let pinKey = "music.pin"
 
+    // Long-lived (AppStores.shared.music): what the screens showed last, so re-entry is instant.
+    /// Explore feed, kept here (and on disk) so the tab draws at once; refreshed quietly when older than 5 min.
+    @Published var exploreFeed: MFeed?
+    var feedLoadedAt: Date?
+    /// Last search on the Search tab (query + results), restored on re-entry.
+    var searchQuery = ""
+    var searchResult: MSearch?
+    var searchGenre: MGenre?
+    /// Selected tab and each tab's navigation path, restored on re-entry.
+    var uiTab: MusicTab = .search
+    var uiPaths: [MusicTab: [MusicRoute]] = [:]
+
+    /// The Library tab as last shown (segment, lists, paging), restored on re-entry.
+    struct LibraryMemo {
+        var tab = "recent"
+        var recent: [MPlexAlbum]?
+        var tracks: [MPlexTrack] = []
+        var albums: [MPlexAlbum] = []
+        var artists: [MPlexArtist] = []
+        var total = 0
+        var page = 1
+    }
+    var library = LibraryMemo()
+
+    private let entry = SingleFlight()
+    private let refresher = SingleFlight()
+    private var verified = false                       // the server confirmed this session since launch
+    private var lastRefresh: Date?
+    private var offlineToasted = false
+
+    /// Paths whose replies are kept on disk for an instant first frame (library metadata only, nothing secret).
+    enum Snap {
+        static let queue = "api/download/queue/snapshot"
+        static let tracked = "api/tracked-artists"
+        static let blocked = "api/blocked-artists"
+        static let reviews = "api/review?status=open"
+        static let playlists = "api/plex/playlists"
+        static let feed = "api/explore/feed"
+        static let libStats = "api/plex/library"
+        static let libRecent = "api/plex/library/recent?limit=25"
+        static let trackers = "api/trackers"
+    }
+
     init() {
         api.reauth = { [weak self] in try await self?.reauthenticate() }
         preview.api = api
         preview.toast = { [weak self] in self?.toaster.show($0, tone: .bad) }
+        prefillFromSnapshots()
+    }
+
+    /// Draw what was there last time: fill from the snapshot cache and, if this phone has a saved PIN, open
+    /// straight away. The session is still checked by `start()`; a wrong/stale PIN still lands on the PIN gate.
+    private func prefillFromSnapshots() {
+        guard SnapshotCache.shared.enabled else { return }
+        var any = false
+        if let q: [MQueueRow] = api.peek(Snap.queue) { queue = q; any = true }
+        if let t: [MArtistMark] = api.peek(Snap.tracked) { tracked = t; any = true }
+        if let b: [MArtistMark] = api.peek(Snap.blocked) { blocked = b }
+        if let r: MReviewList = api.peek(Snap.reviews) { openReviews = r.counts?.open ?? r.items.count; any = true }
+        if let p: [MPlaylist] = api.peek(Snap.playlists) { playlists = p; playlistsLoaded = true; any = true }
+        if let t: [MTracker] = api.peek(Snap.trackers) { trackers = t; trackersLoaded = true }
+        if let f: MFeed = api.peek(Snap.feed) { exploreFeed = f; any = true }
+        if let s: MLibraryStats = api.peek(Snap.libStats) { libStats = s }
+        if let r: [MPlexAlbum] = api.peek(Snap.libRecent) { library.recent = r }
+        if any, Keychain.get(Self.pinKey) != nil { gate = .open }
     }
 
     // MARK: sign-in
 
+    /// Root's entry point: an open app only refreshes quietly (at most every 15 s); otherwise sign in.
+    func enter() async {
+        if gate == .open && verified {
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { return }
+            await refreshQuiet()
+        } else {
+            await start()
+        }
+    }
+
     func start() async {
-        gate = .checking
+        await entry.run { [weak self] in await self?.startNow() }
+    }
+
+    private func startNow() async {
+        let showing = gate == .open                    // cached screens are up: check behind them
+        if !showing { gate = .checking }
         do {
             struct S: Decodable { let unlocked: Bool; let pin_set: Bool }
             let s: S = try await api.get("api/auth/status")
             if s.unlocked { await opened(); return }
             if !s.pin_set { gate = .createPin; return }
-            if Keychain.get(Self.pinKey) != nil, (try? await reauthenticate()) != nil { await opened(); return }
+            if Keychain.get(Self.pinKey) != nil {
+                do {
+                    try await reauthenticate()
+                    await opened(); return
+                } catch let e as APIError where showing && e != .unauthorized {
+                    // Saved data is on screen and the server can't be reached: keep showing it.
+                    if case .server = e { gate = .enterPin; return }
+                    if !offlineToasted { offlineToasted = true; toaster.show("Offline. Showing saved data.") }
+                    return
+                } catch {}
+            }
             gate = .enterPin
         } catch is CancellationError {
         } catch {
-            gate = .unreachable(error.localizedDescription)
+            if showing {
+                if !offlineToasted { offlineToasted = true; toaster.show("Offline. Showing saved data.") }
+            } else {
+                gate = .unreachable(error.localizedDescription)
+            }
         }
     }
 
     private func opened() async {
-        withAnimation(Motion.standard) { gate = .open }
-        await loadMarks()
-        await loadQueue()
-        await loadReviewCount()
-        await pollLyricsJob()
+        verified = true
+        offlineToasted = false
+        if gate != .open { withAnimation(Motion.standard) { gate = .open } }
+        await refreshQuiet()
+    }
+
+    /// The main-screen data, in place: no gate change, no skeletons.
+    func refreshQuiet() async {
+        await refresher.run { [weak self] in
+            guard let self else { return }
+            self.lastRefresh = Date()
+            await self.loadMarks()
+            await self.loadQueue()
+            await self.loadReviewCount()
+            await self.pollLyricsJob()
+        }
     }
 
     private func reauthenticate() async throws {
@@ -111,14 +212,21 @@ final class MusicStore: ObservableObject {
 
     func album(_ id: String) async throws -> MAlbum { try await api.get("api/spotify/album/\(id)") }
     func artist(_ id: String) async throws -> MArtistPage { try await api.get("api/spotify/artist/\(id)/full", as: MArtistPage.self) }
-    func feed(force: Bool = false) async throws -> MFeed { try await api.get("api/explore/feed" + (force ? "?force=1" : "")) }
+    func feed(force: Bool = false) async throws -> MFeed {
+        let (data, _) = try await api.raw("GET", Snap.feed + (force ? "?force=1" : ""))
+        let f: MFeed = try api.decodeJSON(data)
+        api.remember(Snap.feed, data: data)
+        exploreFeed = f
+        feedLoadedAt = Date()
+        return f
+    }
     func reshuffle() async throws -> MFeed { try await api.send("POST", "api/explore/reshuffle", json: [String: Any](), timeout: 60) }
 
     // MARK: taste
 
     func loadMarks() async {
-        if let t: [MArtistMark] = try? await api.get("api/tracked-artists") { tracked = t }
-        if let b: [MArtistMark] = try? await api.get("api/blocked-artists") { blocked = b }
+        if let t: [MArtistMark] = try? await api.getCached(Snap.tracked) { tracked = t }
+        if let b: [MArtistMark] = try? await api.getCached(Snap.blocked) { blocked = b }
     }
     /// Tracked ids can be bare Deezer digits ('13631667'); the artist page wants 'dz_artist_13631667'
     /// (same rule as MArtistRef.routeId).
@@ -227,7 +335,7 @@ final class MusicStore: ObservableObject {
 
     func loadQueue() async {
         do {
-            var q: [MQueueRow] = try await api.get("api/download/queue/snapshot")
+            var q: [MQueueRow] = try await api.getCached(Snap.queue)
             for i in q.indices {                       // keep the live step/format the event stream gave us
                 if let old = queue.first(where: { $0.id == q[i].id }), old.status == q[i].status {
                     q[i].step = old.step; q[i].fmt = old.fmt
@@ -243,7 +351,7 @@ final class MusicStore: ObservableObject {
         if let a: MActivity = try? await api.get("api/download/activity"), a != activity { activity = a }
     }
     func history() async throws -> [MHistoryRow] { try await api.get("api/download/history?limit=100") }
-    func libraryStats() async -> MLibraryStats? { try? await api.get("api/plex/library") }
+    func libraryStats() async -> MLibraryStats? { try? await api.getCached(Snap.libStats) }
 
     func cancel(_ row: MQueueRow) async {
         withAnimation(Motion.standard) { queue.removeAll { $0.id == row.id } }
@@ -266,9 +374,12 @@ final class MusicStore: ObservableObject {
     // MARK: needs review
 
     func loadReviewCount() async {
-        if let r: MReviewList = try? await api.get("api/review?status=open", as: MReviewList.self) { openReviews = r.counts?.open ?? r.items.count }
+        if let r: MReviewList = try? await api.getCached(Snap.reviews, as: MReviewList.self) { openReviews = r.counts?.open ?? r.items.count }
     }
-    func reviews(_ status: String) async throws -> MReviewList { try await api.get("api/review?status=\(status)") }
+    func reviews(_ status: String) async throws -> MReviewList {
+        if status == "open" { return try await api.getCached(Snap.reviews) }     // same reply as the badge count
+        return try await api.get("api/review?status=\(status)")
+    }
     func review(_ id: Int) async throws -> MReviewDetail { try await api.get("api/review/\(id)", as: MReviewDetail.self) }
     func reviewAction(_ id: Int, _ action: String, _ body: [String: Any] = [:], timeout: TimeInterval? = nil) async throws {
         try await api.raw("POST", "api/review/\(id)/\(action)", json: body, timeout: timeout)
@@ -397,5 +508,14 @@ final class PreviewPlayer: ObservableObject {
     func stop() {
         teardown()
         current = nil; playing = false; loading = false; position = 0
+    }
+}
+
+
+extension MusicStore: WarmableStore {
+    /// Silent: signs in only with the saved PIN (never asks), then loads the main screens.
+    func warm() async {
+        await enter()
+        if gate == .open, exploreFeed == nil { _ = try? await feed(force: false) }
     }
 }

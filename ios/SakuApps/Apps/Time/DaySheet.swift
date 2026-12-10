@@ -317,6 +317,14 @@ struct ShotViewer: View {
     @State private var image: UIImage?
     @State private var failed = false
     @Environment(\.dismiss) private var dismiss
+
+    init(store: TimeStore, name: String, title: String? = nil) {
+        self.store = store
+        self.name = name
+        self.title = title
+        _image = State(initialValue: ImagePipeline.shared.cached(TimeStore.shotKey(name)))   // seen before: no spinner
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView([.horizontal, .vertical]) {
@@ -339,6 +347,9 @@ struct ShotViewer: View {
             }
             .navigationTitle(title ?? name).navigationBarTitleDisplayMode(.inline)
         }
-        .task { image = await store.screenshot(name); failed = image == nil }
+        .task {
+            if image != nil { return }
+            image = await store.screenshot(name); failed = image == nil
+        }
     }
 }

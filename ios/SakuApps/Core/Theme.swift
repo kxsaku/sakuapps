@@ -3,7 +3,8 @@ import SwiftUI
 // One colour system for every app. Values are OKLCH, converted once to sRGB hex
 // (tools/palette.py). Rule: every colour has exactly one job.
 //
-//   Surfaces   depth by lightness only, one cool neutral hue (265). No shadows, no glow.
+//   Surfaces   depth by lightness only, one cool neutral hue (265). No drop shadows; the only glow is
+//              an app's own accent, and only on the home screen.
 //   Text       primary / secondary / tertiary.
 //   Status     ok = done, warn = needs attention, bad = failed or destructive, info = neutral fact.
 //   Accent     the current app's own hue; used only for "you can act here" and "selected".
@@ -59,11 +60,37 @@ enum Radius {
     static let l: CGFloat = 18
 }
 
-// Motion: one curve for everything that moves in response to a tap. No overshoot, no idle animation.
+// Motion: one family of critically-damped (or nearly) springs for everything that moves.
+// Springs, not timing curves: they retarget mid-flight and keep their velocity, so a second tap never
+// makes anything jump. Durations are perceptual (spring(duration:bounce:), WWDC23 "Animate with springs").
+// Rules: no idle animation; secondary content fades, primary content moves; under Reduce Motion movement
+// becomes a short dissolve (Motion.fade).
 enum Motion {
-    static let quick = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.18)
-    static let standard = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.28)
-    static let sheet = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.36)
+    // App-wide tokens (used by every app; kept source-compatible).
+    static let quick = Animation.spring(duration: 0.2, bounce: 0)
+    static let standard = Animation.spring(duration: 0.3, bounce: 0)
+    static let sheet = Animation.spring(duration: 0.38, bounce: 0)
+
+    /// Home screen: layout morph, reorder, the layout switcher pill, deck taps. One spring for all of it.
+    static let home = Animation.spring(duration: 0.44, bounce: 0.12)
+    /// Opening an app from its tile, and closing it back onto the tile.
+    static let open = Animation.spring(duration: 0.42, bounce: 0)
+    static let close = Animation.spring(duration: 0.38, bounce: 0)
+    /// The lock screen handing over to the home screen.
+    static let reveal = Animation.spring(duration: 0.55, bounce: 0)
+    /// Press feedback: in fast, out with a little life.
+    static let pressDown = Animation.spring(duration: 0.16, bounce: 0)
+    static let pressUp = Animation.spring(duration: 0.34, bounce: 0.22)
+    /// Reduce Motion replacement for anything that would travel.
+    static let fade = Animation.easeOut(duration: 0.2)
+
+    /// Spring that continues a finger's velocity into the settle (deck paging). `velocity` is in
+    /// "fractions of the remaining distance per second", as interpolatingSpring expects.
+    static func settle(velocity: Double) -> Animation {
+        .interpolatingSpring(mass: 1, stiffness: 240, damping: 30, initialVelocity: velocity)
+    }
+
+    static func motion(_ a: Animation, reduced: Bool) -> Animation { reduced ? fade : a }
 }
 
 // Typography: San Francisco throughout; hierarchy from size and weight, numbers always tabular.

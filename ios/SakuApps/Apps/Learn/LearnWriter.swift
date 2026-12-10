@@ -831,7 +831,16 @@ struct LWriterVNC: UIViewRepresentable {
         v.scrollView.backgroundColor = .black
         v.scrollView.isScrollEnabled = false
         v.scrollView.bounces = false
-        v.load(URLRequest(url: url))
+        // noVNC sits behind the SakuLearn login (Caddy forward-auth), so hand the web view the app's session cookie first.
+        let store = cfg.websiteDataStore.httpCookieStore
+        let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+        let group = DispatchGroup()
+        for c in cookies {
+            group.enter()
+            store.setCookie(c) { group.leave() }
+        }
+        let target = url
+        group.notify(queue: .main) { v.load(URLRequest(url: target)) }
         return v
     }
     func updateUIView(_ v: WKWebView, context: Context) {}

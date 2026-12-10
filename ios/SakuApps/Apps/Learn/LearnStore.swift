@@ -27,15 +27,61 @@ final class LearnStore: ObservableObject {
 
     private static let pinKey = "learn.pin"
     private var lastDashboard: Date?
+    private let starting = SingleFlight()
+    /// Shown from the snapshot cache before the server answered (stale-while-revalidate).
+    private(set) var showingSaved = false
+    private var offlineToastShown = false
+
+    // Where the user was (kept for the life of the process, restored when SakuLearn is opened again).
+    var savedTab: LearnTab = .today
+    var savedPaths: [LearnTab: [LearnRoute]] = [:]
+    /// The "finish setting up" check ran once this process (and found setup complete or the server silent).
+    var setupChecked = false
+
+    /// Main-screen replies kept on disk so the next open draws instantly (never config/settings/secrets).
+    static let dashboardPath = "api/dashboard"
+    static let syncPath = "api/sync/status"
+    static let forecastPath = "api/forecast?weeks=2"
+    static let unreadPath = "api/inbox/unread"
 
     init() {
         api.reauth = { [weak self] in try await self?.reauthenticate() }
+        prefillFromSnapshots()
+    }
+
+    /// Draw the last kept dashboard at once; with a saved PIN on this phone, open straight to it while
+    /// the server is asked (the PIN gate still appears if the server says the PIN is no longer valid).
+    private func prefillFromSnapshots() {
+        guard !Demo.isOn, let d: LDashboard = api.peek(Self.dashboardPath) else { return }
+        dashboard = d
+        learnBase(from: d)
+        if let s: LSyncStatus = api.peek(Self.syncPath) { sync = s }
+        if let f: LForecast = api.peek(Self.forecastPath) { forecast = f }
+        if let u: LUnread = api.peek(Self.unreadPath) { unread = u.unread_count?.value ?? 0 }
+        if Keychain.get(Self.pinKey) != nil {
+            gate = .open
+            showingSaved = true
+        }
     }
 
     // MARK: sign-in
 
+    /// Called each time SakuLearn's screen appears. Already open: refresh quietly (throttled), no loading state.
+    func enter() async {
+        if gate == .open && !showingSaved {
+            await refreshQuiet(minAge: 15)
+            return
+        }
+        await start()
+    }
+
     func start() async {
-        gate = .checking
+        await starting.run { [weak self] in await self?.startNow() }
+    }
+
+    private func startNow() async {
+        let wasOpen = gate == .open
+        if !wasOpen { gate = .checking }
         do {
             struct S: Decodable { let unlocked: Bool; let pin_set: Bool }
             let s: S = try await api.get("api/auth/status")
@@ -45,12 +91,28 @@ final class LearnStore: ObservableObject {
             gate = .enterPin
         } catch is CancellationError {
         } catch {
-            gate = .unreachable(error.localizedDescription)
+            if wasOpen && dashboard != nil {
+                // Keep showing what we have; say so once.
+                if !offlineToastShown {
+                    offlineToastShown = true
+                    toaster.show("Offline. Showing saved data.", tone: .neutral)
+                }
+            } else {
+                gate = .unreachable(error.localizedDescription)
+            }
         }
     }
 
     private func opened() async {
-        withAnimation(Motion.standard) { gate = .open }
+        if gate != .open { withAnimation(Motion.standard) { gate = .open } }
+        showingSaved = false
+        offlineToastShown = false
+        await refresh(force: true)
+    }
+
+    /// Refresh in place if the data is older than `minAge` seconds.
+    func refreshQuiet(minAge: TimeInterval) async {
+        if let t = lastDashboard, Date().timeIntervalSince(t) < minAge { return }
         await refresh(force: true)
     }
 
@@ -90,6 +152,10 @@ final class LearnStore: ObservableObject {
         _ = try? await api.raw("POST", "api/auth/lock", retry: false)
         Keychain.set(nil, for: Self.pinKey)
         dashboard = nil; forecast = nil; sync = nil
+        api.forgetSnapshots()
+        ScreenMemo.clear(prefix: "learn.")
+        savedTab = .today; savedPaths = [:]
+        showingSaved = false
         gate = .enterPin
     }
 
@@ -111,6 +177,31 @@ final class LearnStore: ObservableObject {
         }
     }
 
+    /// `fetch` that also keeps the reply on disk for an instant next open. Only for read-only main-screen data
+    /// (lists, summaries); never config, settings, tokens or anything secret.
+    func fetchKept<T: Decodable>(_ path: String, timeout: TimeInterval = 35) async throws -> T {
+        func once() async throws -> T {
+            let data = try await api.raw("GET", path, timeout: timeout).0
+            let v: T = try api.decodeJSON(data)
+            api.remember(path, data: data)
+            return v
+        }
+        do { return try await once() }
+        catch let e as APIError {
+            switch e {
+            case .offline, .server(500, _), .server(502, _), .server(504, _): break
+            default: throw e
+            }
+            try await Task.sleep(nanoseconds: 900_000_000)
+            return try await once()
+        }
+    }
+
+    /// The last kept reply for a `fetchKept` path (nil in demo mode or when none).
+    func kept<T: Decodable>(_ path: String, as type: T.Type = T.self) -> T? {
+        Demo.isOn ? nil : api.peek(path)
+    }
+
     // MARK: data
 
     /// Dashboard + sync state + workload + unread count. The server syncs Canvas every 2 minutes,
@@ -119,9 +210,9 @@ final class LearnStore: ObservableObject {
         if !force, let t = lastDashboard, Date().timeIntervalSince(t) < 20 { return }
         lastDashboard = Date()
         async let d: LDashboard? = await loadDashboard()
-        async let s: LSyncStatus? = try? await fetch("api/sync/status")
-        async let f: LForecast? = try? await fetch("api/forecast?weeks=2")
-        async let u: LUnread? = try? await fetch("api/inbox/unread", timeout: 25)
+        async let s: LSyncStatus? = try? await fetchKept(Self.syncPath)
+        async let f: LForecast? = try? await fetchKept(Self.forecastPath)
+        async let u: LUnread? = try? await fetchKept(Self.unreadPath, timeout: 25)
         let (dash, st, fc, un) = await (d, s, f, u)
         withAnimation(Motion.standard) {
             if let dash { dashboard = dash; dashboardError = nil }
@@ -133,12 +224,12 @@ final class LearnStore: ObservableObject {
 
     private func loadDashboard() async -> LDashboard? {
         do {
-            let d: LDashboard = try await fetch("api/dashboard", timeout: 45)
+            let d: LDashboard = try await fetchKept(Self.dashboardPath, timeout: 45)
             learnBase(from: d)
             return d
         } catch is CancellationError { return nil
         } catch {
-            dashboardError = LFmt.clean(error)
+            if dashboard == nil { dashboardError = LFmt.clean(error) }
             return nil
         }
     }
@@ -163,17 +254,20 @@ final class LearnStore: ObservableObject {
     var courses: [LCourse] { dashboard?.courses ?? [] }
     func course(_ id: Int?) -> LCourse? { courses.first { $0.id == id } }
 
-    func assignment(_ id: Int) async throws -> LAssignment { try await fetch("api/assignments/\(id)", timeout: 30) }
-    func courseAssignments(_ id: Int) async throws -> [LAssignment] { try await fetch("api/courses/\(id)/assignments") }
-    func modules(_ id: Int) async throws -> [LModule] { try await fetch("api/courses/\(id)/modules") }
-    func courseGrades(_ id: Int) async throws -> LCourseGrades { try await fetch("api/courses/\(id)/grades") }
-    func discussions(_ id: Int) async throws -> [LDiscussion] { try await fetch("api/courses/\(id)/discussions") }
-    func announcements(_ id: Int) async throws -> [LAnnouncement] { try await fetch("api/announcements?course_id=\(id)") }
+    func assignment(_ id: Int) async throws -> LAssignment { try await fetchKept("api/assignments/\(id)", timeout: 30) }
+    func courseAssignments(_ id: Int) async throws -> [LAssignment] { try await fetchKept("api/courses/\(id)/assignments") }
+    func modules(_ id: Int) async throws -> [LModule] { try await fetchKept("api/courses/\(id)/modules") }
+    func courseGrades(_ id: Int) async throws -> LCourseGrades { try await fetchKept("api/courses/\(id)/grades") }
+    func discussions(_ id: Int) async throws -> [LDiscussion] { try await fetchKept("api/courses/\(id)/discussions") }
+    func announcements(_ id: Int) async throws -> [LAnnouncement] { try await fetchKept("api/announcements?course_id=\(id)") }
     func grades() async throws -> LGPA { try await fetch("api/grades") }
     func productivity() async throws -> LProductivity { try await fetch("api/analytics/productivity") }
     func calendar(start: Date, end: Date) async throws -> LCalendar {
+        try await fetchKept(Self.calendarPath(start: start, end: end), timeout: 45)
+    }
+    static func calendarPath(start: Date, end: Date) -> String {
         let f = ISO8601DateFormatter()
-        return try await fetch("api/calendar?start=\(f.string(from: start))&end=\(f.string(from: end))", timeout: 45)
+        return "api/calendar?start=\(f.string(from: start))&end=\(f.string(from: end))"
     }
     func search(_ q: String) async throws -> LSearch {
         let enc = q.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? q
@@ -229,4 +323,25 @@ final class LearnStore: ObservableObject {
     }
     func count(_ key: String) -> Int { dashboard?.grouped_upcoming[key]?.count ?? 0 }
     var tokenExpired: Bool { sync?.token_status == "expired" }
+}
+
+extension LearnStore: WarmableStore {
+    /// Silent: uses only the cookie session or the PIN saved in the Keychain. Never shows the PIN screen
+    /// (if neither works the gate just ends up at .enterPin, which is what opening the app would show anyway).
+    func warm() async {
+        if gate == .open && !showingSaved {
+            await refreshQuiet(minAge: 60)
+        } else {
+            await start()
+        }
+        guard gate == .open else { return }
+        // Main data of the other tabs, kept for an instant first draw. One at a time: the server shares a
+        // single worker with its Canvas sync, so a burst of parallel reads would only queue up there.
+        _ = try? await ldashGrades()
+        _ = try? await mailList("inbox")
+        let w = LDashCalendarScreen.window(for: LDashCalendarScreen.currentMonth)
+        _ = try? await calendar(start: w.0, end: w.1)
+        _ = try? await ldashAnalytics()
+        _ = try? await mailDrafts()
+    }
 }

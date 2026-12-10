@@ -13,7 +13,7 @@ enum TunnelRoute: Hashable {
 
 struct TunnelRoot: View {
     let goHome: () -> Void
-    @StateObject private var store = TunnelStore()
+    @StateObject private var store = AppStores.shared.tunnel
     @Environment(\.scenePhase) private var phase
     @State private var pairing = false
 
@@ -53,7 +53,7 @@ struct TunnelRoot: View {
         }
         .animation(Motion.standard, value: store.locked)
         .modifier(ToastHost(toaster: store.toaster))
-        .task { await store.start() }
+        .task { await store.enter() }
         .onChange(of: phase) { _, p in
             switch p {
             case .active:
@@ -63,18 +63,31 @@ struct TunnelRoot: View {
             default: break
             }
         }
-        .onDisappear { store.stopPolling() }
+        .onDisappear { store.leave() }
     }
 }
 
 struct TunnelTabs: View {
     @ObservedObject var store: TunnelStore
     let goHome: () -> Void
-    @State private var tab: TunnelTab = .chats
-    @State private var chatsPath: [TunnelRoute] = []
-    @State private var settingsPath: [TunnelRoute] = []
+    @State private var tab: TunnelTab
+    @State private var chatsPath: [TunnelRoute]
+    @State private var settingsPath: [TunnelRoute]
     @Environment(\.appAccent) private var accent
     @ObservedObject private var link = DeepLink.shared
+
+    init(store: TunnelStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        _tab = State(initialValue: store.uiTab)              // back where you were
+        // Drop a chat that went away meanwhile (deleted on another device).
+        let live = Set((store.chats ?? []).map(\.id))
+        _chatsPath = State(initialValue: store.uiChatsPath.filter { r in
+            if case .chat(let id, _) = r, store.chats != nil { return live.contains(id) }
+            return true
+        })
+        _settingsPath = State(initialValue: store.uiSettingsPath)
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -112,6 +125,9 @@ struct TunnelTabs: View {
             .tag(TunnelTab.settings)
         }
         .tint(accent)
+        .onChange(of: tab) { _, t in store.uiTab = t }
+        .onChange(of: chatsPath) { _, p in store.uiChatsPath = p }
+        .onChange(of: settingsPath) { _, p in store.uiSettingsPath = p }
         .onReceive(link.$pending) { _ in followLink() }
         .onAppear {
             followLink()

@@ -41,6 +41,24 @@ final class NotifyStore: ObservableObject {
         return URLSession(configuration: c)
     }()
 
+    /// The last inbox reply is kept (SnapshotCache) so the sheet opens on the list, then refreshes in place.
+    private static let snapshotApp = "ntfy"
+    private static let snapshotPath = "saku-apps/inbox"
+
+    init() {
+        if isSetUp, let e = SnapshotCache.shared.entry(app: Self.snapshotApp, path: Self.snapshotPath) {
+            messages = Self.parse(e.data)
+        }
+    }
+
+    private static func parse(_ data: Data) -> [NMessage] {
+        // ntfy answers one JSON object per line
+        let rows = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap {
+            try? JSONDecoder().decode(NMessage.self, from: Data($0.utf8))
+        }.filter { $0.event == "message" }
+        return rows.sorted { $0.time > $1.time }
+    }
+
     var isSetUp: Bool { Demo.isOn || Keychain.get(Self.tokenKey) != nil }
     var unread: Int { (messages ?? []).filter { $0.time > lastSeen }.count }
 
@@ -53,6 +71,7 @@ final class NotifyStore: ObservableObject {
     func forget() {
         Keychain.set(nil, for: Self.serverKey)
         Keychain.set(nil, for: Self.tokenKey)
+        SnapshotCache.shared.clear(app: Self.snapshotApp)
         messages = nil
     }
 
@@ -75,11 +94,13 @@ final class NotifyStore: ObservableObject {
                 error = code == 401 || code == 403 ? "The notifications login was refused. Set it up again in SakuLaunch." : "Notifications server answered \(code)."
                 return
             }
-            // ntfy answers one JSON object per line
-            let rows = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap {
-                try? JSONDecoder().decode(NMessage.self, from: Data($0.utf8))
-            }.filter { $0.event == "message" }
-            withAnimation(Motion.standard) { messages = rows.sorted { $0.time > $1.time }; error = nil }
+            let rows = Self.parse(data)
+            SnapshotCache.shared.store(app: Self.snapshotApp, path: Self.snapshotPath, data: data)
+            if rows != messages {
+                withAnimation(Motion.standard) { messages = rows; error = nil }
+            } else if error != nil {
+                error = nil
+            }
         } catch is CancellationError {
         } catch let e as URLError where e.code == .cancelled {
         } catch {

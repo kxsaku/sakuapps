@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WidgetKit
 
 /// SakuLaunch: start and manage Claude Code sessions on docker-host.
 /// Every start (dispatch or custom) needs a fresh Face ID signature from this phone's Secure Enclave key,
@@ -25,6 +26,15 @@ final class LaunchStore: ObservableObject {
     @Published var phase: Phase = .idle
     @Published var lastStarted: SpawnResult?
     @Published var pendingFingerprint: String?
+    @Published var widget: WidgetState = .notLinked
+
+    /// Home Screen widget link, for Settings.
+    enum WidgetState: Equatable {
+        case notLinked
+        case linked                 // token in the shared App Group: the widget reads it by itself
+        case needsPaste             // token fetched, but this install has no shared App Group: paste it in Edit Widget
+    }
+    private static let widgetTokenKey = "launch.widget.token"
 
     static let keyName = "launch.device"
     private static let keyIdKey = "launch.keyid"
@@ -35,6 +45,23 @@ final class LaunchStore: ObservableObject {
 
     init() {
         api.reauth = { [weak self] in try await self?.unlock() }
+        // Last session list, ready for the moment the gate opens (the gate itself always waits for the server:
+        // a signed-out SakuLaunch still asks for Face ID before anything is shown).
+        if let list: SessionList = api.peek("api/sessions") { sessions = list.sessions }
+        if let s: LaunchStatus = api.peek("api/status") { status = s }
+    }
+
+    /// The screen opened (first time, or back from another app). Already open: check the server session is
+    /// still unlocked without any prompt, then refresh the list quietly. Signed out meanwhile: the usual start
+    /// (Face ID), exactly as before.
+    func enter() async {
+        guard gate == .open, startTask == nil else { await start(); return }
+        guard let reply = try? await api.raw("GET", "api/status", retry: false),
+              let s = try? api.decodeJSON(reply.0, as: LaunchStatus.self) else { return }   // offline: keep what's shown
+        status = s
+        api.remember("api/status", data: reply.0)
+        if !s.unlocked { await start(); return }
+        await pollSessions()
     }
 
     // MARK: sign-in
@@ -56,7 +83,7 @@ final class LaunchStore: ObservableObject {
     private func runStart() async {
         gate = .checking
         do {
-            let s: LaunchStatus = try await api.get("api/status")
+            let s: LaunchStatus = try await api.getCached("api/status")
             status = s
             if Demo.isOn, Demo.screen == "launch.locked" { gate = .locked(nil); return }
             if !s.unlocked {
@@ -65,6 +92,7 @@ final class LaunchStore: ObservableObject {
             }
             gate = .open
             await loadSessions()
+            await linkWidget()
         } catch is CancellationError {
             return
         } catch DeviceKey.Failure.cancelled {
@@ -150,6 +178,7 @@ final class LaunchStore: ObservableObject {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         withAnimation(Motion.standard) { gate = .open }
         await loadSessions()
+        await linkWidget()
     }
 
     /// The website's Lock button: ends this server session. Opening again needs Face ID (or the PIN).
@@ -201,8 +230,9 @@ final class LaunchStore: ObservableObject {
 
     func loadSessions() async {
         do {
-            let list = try await api.get("api/sessions", as: SessionList.self).sessions
-            withAnimation(Motion.standard) { sessions = list }
+            let list = try await api.getCached("api/sessions", as: SessionList.self).sessions
+            if list != sessions { withAnimation(Motion.standard) { sessions = list } }
+            nudgeWidget()
         } catch { report(error) }
     }
 
@@ -211,12 +241,14 @@ final class LaunchStore: ObservableObject {
         guard gate == .open,
               let reply = try? await api.raw("GET", "api/sessions", retry: false),
               let decoded = try? api.decodeJSON(reply.0, as: SessionList.self) else { return }
+        api.remember("api/sessions", data: reply.0)
         let list = decoded.sessions
         if list.map(\.id) != sessions?.map(\.id) {
             withAnimation(Motion.standard) { sessions = list }
         } else {
             sessions = list                            // same rows: just new uptimes, no row animation
         }
+        nudgeWidget()
     }
 
     // MARK: actions
@@ -419,8 +451,96 @@ final class LaunchStore: ObservableObject {
         _ = try? await api.raw("POST", "api/auth/lock", retry: false)
         Keychain.set(nil, for: Self.keyIdKey)
         DeviceKey.delete(Self.keyName)
+        unlinkWidget()
         sessions = nil; lastStarted = nil
+        api.forgetSnapshots()
+        ScreenMemo.clear(prefix: "launch.")
         gate = .needsLink
+    }
+
+    // MARK: Home Screen widget
+
+    /// After an unlock on a linked iPhone: makes sure the widget has the read-only widget token. Fetched once from
+    /// the server (GET /api/widget/token, audited) and kept in the Keychain; written with the server origin to the
+    /// shared App Group for the widget. Fetched again when the widget reported the token refused, or on `force`.
+    func linkWidget(force: Bool = false) async {
+        widgetChecked = true
+        guard !widgetLinking else { return }                 // single-flight: start, enter and Settings can overlap
+        widgetLinking = true
+        defer { widgetLinking = false }
+        guard gate == .open, linked else { refreshWidgetState(); return }   // a PIN unlock never links the widget
+        if Demo.isOn {
+            _ = try? await api.raw("GET", "api/widget/token", retry: false)
+            widget = .linked
+            return
+        }
+        var token = Keychain.get(Self.widgetTokenKey)
+        if force || token == nil || WidgetLink.rejected {
+            // retry: false: linking in the background must never raise a Face ID prompt of its own.
+            guard let reply = try? await api.raw("GET", "api/widget/token", retry: false),
+                  let t = try? api.decodeJSON(reply.0, as: WidgetToken.self), !t.token.isEmpty else {
+                refreshWidgetState()
+                if force { toaster.show("Could not link the widget. Try again after unlocking.", tone: .warn) }
+                return
+            }
+            token = t.token
+            Keychain.set(t.token, for: Self.widgetTokenKey)
+        }
+        guard let token else { refreshWidgetState(); return }
+        let current = WidgetLink.readLink()
+        if force || current?.token != token || current?.origin != Self.origin || WidgetLink.rejected {
+            if WidgetLink.writeLink(.init(token: token, origin: Self.origin, linkedAt: Date())) {
+                WidgetLink.clearRejected()
+                WidgetCenter.shared.reloadTimelines(ofKind: WidgetLink.launchKind)
+            }
+        }
+        refreshWidgetState()
+        if force {
+            UINotificationFeedbackGenerator().notificationOccurred(widget == .linked ? .success : .warning)
+            toaster.show(widget == .linked ? "Widget linked" : "Token ready: paste it in Edit Widget",
+                         tone: widget == .linked ? .ok : .warn)
+        }
+    }
+
+    func refreshWidgetState() {
+        if Demo.isOn { widget = .linked; return }
+        if WidgetLink.readLink() != nil { widget = .linked }
+        else if Keychain.get(Self.widgetTokenKey) != nil { widget = .needsPaste }
+        else { widget = .notLinked }
+    }
+
+    /// For Edit Widget when there is no shared App Group. Local-only, and gone from the clipboard after 2 minutes.
+    func copyWidgetToken() {
+        guard let t = Demo.isOn ? "demo-widget-token" : Keychain.get(Self.widgetTokenKey) else { return }
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: t]],
+                                      options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+        toaster.show("Widget token copied (clears in 2 min)", tone: .ok)
+    }
+
+    private func unlinkWidget() {
+        Keychain.set(nil, for: Self.widgetTokenKey)
+        WidgetLink.clearLink()
+        lastWidgetSignature = nil
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetLink.launchKind)
+        widget = .notLinked
+    }
+
+    /// Reloads the widget when what it shows changed (Claude sessions or login state). Reloads asked while the
+    /// app is in the foreground do not use WidgetKit's refresh budget. The first list after the app opens always
+    /// reloads, so the widget is fresh whenever the app has been used. Also links the widget once per run when
+    /// the gate was opened without a Face ID start (a still-unlocked server session).
+    private var lastWidgetSignature: String?
+    private var widgetChecked = false
+    private var widgetLinking = false
+    private func nudgeWidget() {
+        guard !Demo.isOn else { return }
+        if !widgetChecked { widgetChecked = true; Task { await self.linkWidget() } }
+        guard widget != .notLinked else { return }
+        let names = (sessions ?? []).filter(\.is_claude).map(\.name).sorted().joined(separator: ",")
+        let sig = names + "|" + (status?.claude_auth.state ?? "")
+        guard sig != lastWidgetSignature else { return }
+        lastWidgetSignature = sig
+        WidgetCenter.shared.reloadTimelines(ofKind: WidgetLink.launchKind)
     }
 
     private func report(_ error: Error) {
@@ -436,4 +556,21 @@ final class LaunchStore: ObservableObject {
 
 extension String {
     var pathSafe: String { addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_."))) ?? self }
+}
+
+extension LaunchStore: WarmableStore {
+    /// Silent only: reads the status with `retry: false` (a 401 must not reach `reauth`, which is Face ID).
+    /// Opens the gate only when the server session is still unlocked; a signed-out SakuLaunch is left for the
+    /// moment the user opens it, where Face ID is asked for as before.
+    func warm() async {
+        guard startTask == nil else { return }               // a real start (maybe showing Face ID) is running
+        guard gate == .checking || gate == .open || gate.needsRetry else { return }
+        guard let reply = try? await api.raw("GET", "api/status", retry: false),
+              let s = try? api.decodeJSON(reply.0, as: LaunchStatus.self) else { return }
+        status = s
+        api.remember("api/status", data: reply.0)
+        guard s.unlocked, startTask == nil else { return }
+        if gate != .open { gate = .open }
+        await pollSessions()
+    }
 }

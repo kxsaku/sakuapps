@@ -53,14 +53,62 @@ final class TunnelStore: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var seen: [Int: (Double, Int)] = [:]               // chat id -> (updated_at, item_count) last loaded
 
+    // Long-lived (AppStores.shared.tunnel). Everything below is kept in MEMORY only: SakuTunnel content
+    // (chat titles, messages, files, thumbnails) is never written to the snapshot cache on disk.
+    /// Selected tab and navigation paths, restored when you come back to SakuTunnel.
+    var uiTab: TunnelTab = .chats
+    var uiChatsPath: [TunnelRoute] = []
+    var uiSettingsPath: [TunnelRoute] = []
+    /// The Search tab as last shown (filters + results).
+    var searchMemo: TunnelSearchMemo?
+    /// SakuTunnel's screens are up (Root appeared). Live updates and the auto-lock clock only run then.
+    var onScreen = false
+    private let entry = SingleFlight()
+    private var verified = false
+    private var lastRefresh: Date?
+
     init() {
         api.reauth = { [weak self] in try await self?.reauthenticate() }
     }
 
     // MARK: sign-in
 
+    /// Root's entry point. Already open: go live and refresh quietly (at most every 15 s). Otherwise sign in.
+    /// An in-app lock that is on stays on.
+    func enter() async {
+        onScreen = true
+        if gate == .open && verified {
+            goLive()
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { return }
+            await refreshQuiet()
+        } else {
+            await start()
+        }
+    }
+
+    /// Root went away (back to the SakuApps list): stop the socket, polling and the auto-lock clock.
+    func leave() {
+        onScreen = false
+        stopPolling()
+        lockTask?.cancel(); lockTask = nil
+    }
+
+    /// Socket + polling + auto-lock, only while the screens are up.
+    private func goLive() {
+        guard gate == .open else { return }
+        startPolling()
+        startAutolock()
+    }
+
     func start() async {
-        gate = .checking
+        await entry.run { [weak self] in await self?.startNow() }
+        if onScreen, gate == .open { goLive() }
+    }
+
+    /// Sign in with the saved password if needed (never asks), then load. Does not go live by itself.
+    private func startNow() async {
+        let showing = gate == .open                      // data from earlier this session is on screen
+        if !showing { gate = .checking }
         do {
             // Always first: identifies this phone as a device and sets its st_device cookie.
             let s: TStatus = try await api.get("api/auth/status")
@@ -71,16 +119,16 @@ final class TunnelStore: ObservableObject {
                 try await reauthenticate()
             }
             gate = .open
+            verified = true
             if Demo.isOn, Demo.screen == "tunnel.lock" { locked = true }
             await refresh()
-            startPolling()
-            startAutolock()
         } catch is CancellationError {
             return
         } catch APIError.unauthorized {
             gate = .signIn
         } catch {
-            gate = .unreachable(error.localizedDescription)
+            if showing { toaster.show("Offline. Showing saved data.") }
+            else { gate = .unreachable(error.localizedDescription) }
         }
     }
 
@@ -114,6 +162,7 @@ final class TunnelStore: ObservableObject {
         me = s.device?.id
         note(s)
         bump()
+        verified = true
         withAnimation(Motion.standard) { gate = .open; locked = false }
         await refresh()
         startPolling()
@@ -150,6 +199,9 @@ final class TunnelStore: ObservableObject {
         try? await api.raw("POST", "api/auth/logout", retry: false)
         Keychain.set(nil, for: Self.passwordKey)
         chats = nil; items = [:]; images.clear()
+        verified = false
+        searchMemo = nil; uiChatsPath = []; uiSettingsPath = []
+        ScreenMemo.clear(prefix: "tunnel.")
         gate = .signIn
     }
 
@@ -316,7 +368,16 @@ final class TunnelStore: ObservableObject {
     }
 
     func refresh() async {
+        lastRefresh = Date()
         await loadChats(quiet: false)
+        await loadDevices()
+        if let c = openChat { await loadItems(c) }
+    }
+
+    /// The same data in place, without error toasts (coming back to an app that is already showing data).
+    func refreshQuiet() async {
+        lastRefresh = Date()
+        await loadChats(quiet: true)
         await loadDevices()
         if let c = openChat { await loadItems(c) }
     }
@@ -825,5 +886,19 @@ final class BackgroundWork {
         guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
         id = .invalid
+    }
+}
+
+
+extension TunnelStore: WarmableStore {
+    /// Silent: signs in only with the saved password (never asks, never Face ID), loads the chat list and
+    /// devices into memory. No socket, no polling, no auto-lock clock unless SakuTunnel is on screen.
+    func warm() async {
+        if gate == .open && verified {
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { return }
+            await refreshQuiet()
+        } else if gate != .signIn {
+            await start()
+        }
     }
 }

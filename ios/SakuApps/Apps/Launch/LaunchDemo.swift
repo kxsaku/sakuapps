@@ -63,6 +63,7 @@ enum LaunchDemo {
                                  "attached": false, "windows": 1, "is_claude": true, "commands": ["claude"]], at: 0)
                 return (200, ["ok": true, "session": name, "url": "https://claude.ai/code/session_DEMO",
                               "warning": NSNull()] as [String: Any])
+            case ("GET", "/api/widget/token"): return (200, ["token": "demo-widget-token"])
             case ("GET", "/api/device/keys"):
                 return (200, ["devices": devices])
             case ("GET", "/api/audit"):

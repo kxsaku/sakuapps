@@ -1,4 +1,4 @@
-home home.cards home.icons home.deck home.arrange home.inbox
+home home.cards home.icons home.deck home.deck.2 home.arrange home.inbox
 lock
 time
 time.day

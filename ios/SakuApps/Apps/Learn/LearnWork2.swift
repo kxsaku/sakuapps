@@ -1106,7 +1106,7 @@ struct LWorkEquationSheet: View {
                 Group {
                     if let host, !preview.isEmpty,
                        let u = URL(string: "\(host)/equation_images/\(LWorkText.uri(LWorkText.uri(preview)))?scale=2") {
-                        AsyncImage(url: u) { phase in
+                        CachedAsyncImage(url: u) { phase in
                             if let i = phase.image { i.resizable().scaledToFit().colorInvert() }
                             else if phase.error != nil { Text("Preview unavailable").font(Type_.caption).foregroundStyle(Palette.text3) }
                             else { ProgressView().tint(Palette.text3) }

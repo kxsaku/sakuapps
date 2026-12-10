@@ -212,7 +212,7 @@ struct LWriterContextCard: View {
                         let b = ctx.books[i]
                         HStack(spacing: 6) {
                             if let c = b.cover, let u = URL(string: c) {
-                                AsyncImage(url: u) { img in img.resizable().scaledToFill() } placeholder: { Palette.surface3 }
+                                CachedAsyncImage(url: u) { img in img.resizable().scaledToFill() } placeholder: { Palette.surface3 }
                                     .frame(width: 20, height: 26)
                                     .clipShape(RoundedRectangle(cornerRadius: 2))
                             }

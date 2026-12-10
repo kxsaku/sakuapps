@@ -2,6 +2,19 @@ import SwiftUI
 
 // MARK: - Search
 
+/// The Search tab as last shown, kept in memory by the long-lived TunnelStore (never on disk).
+struct TunnelSearchMemo {
+    var query = ""
+    var kind: String?
+    var pinned = false
+    var tag: String?
+    var chat: Int?
+    var device: Int?
+    var since: Date?
+    var tags: [TTag] = []
+    var results: [TItem]?
+}
+
 struct TunnelSearch: View {
     @ObservedObject var store: TunnelStore
     let goHome: () -> Void
@@ -18,6 +31,30 @@ struct TunnelSearch: View {
     @State private var tags: [TTag] = []
     @State private var results: [TItem]?
     @State private var error: String?
+
+    init(store: TunnelStore, goHome: @escaping () -> Void, openChat: ((Int) -> Void)? = nil,
+         openItem: @escaping (_ chat: Int, _ item: Int) -> Void) {
+        self.store = store
+        self.goHome = goHome
+        self.openChat = openChat
+        self.openItem = openItem
+        if let m = store.searchMemo {                        // as it was: same filters, same results
+            _query = State(initialValue: m.query)
+            _kind = State(initialValue: m.kind)
+            _pinned = State(initialValue: m.pinned)
+            _tag = State(initialValue: m.tag)
+            _chat = State(initialValue: m.chat)
+            _device = State(initialValue: m.device)
+            _since = State(initialValue: m.since)
+            _tags = State(initialValue: m.tags)
+            _results = State(initialValue: m.results)
+        }
+    }
+
+    private func remember() {
+        store.searchMemo = TunnelSearchMemo(query: query, kind: kind, pinned: pinned, tag: tag, chat: chat,
+                                            device: device, since: since, tags: tags, results: results)
+    }
 
     private struct KindChoice: Hashable { let value: String?; let label: String }
     private static let kinds: [KindChoice] = [.init(value: nil, label: "All"), .init(value: "text", label: "Text"),
@@ -85,10 +122,11 @@ struct TunnelSearch: View {
                 let r = try await store.search(query, kind: kind, pinned: pinned, tag: tag, chat: chat,
                                                device: device, since: since)
                 withAnimation(Motion.quick) { results = r; error = nil }
+                remember()
             } catch is CancellationError {
             } catch let e { error = e.localizedDescription }
         }
-        .task { tags = await store.tags() }
+        .task { tags = await store.tags(); remember() }
         .sheet(isPresented: $sinceOpen) { sinceSheet }
     }
 
@@ -340,6 +378,12 @@ struct DeviceDetail: View {
     @State private var renaming = false
     @State private var alias = ""
 
+    init(store: TunnelStore, deviceId: Int) {
+        self.store = store
+        self.deviceId = deviceId
+        _events = State(initialValue: ScreenMemo.get("tunnel.device.\(deviceId)"))   // memory only
+    }
+
     private var device: TDevice? { store.devices.first { $0.id == deviceId } }
 
     var body: some View {
@@ -378,7 +422,10 @@ struct DeviceDetail: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") { Task { await store.renameDevice(deviceId, alias.trimmingCharacters(in: .whitespaces)) } }
         }
-        .task { events = (try? await store.activity(deviceId)) ?? [] }
+        .task {
+            if let e = try? await store.activity(deviceId) { events = e; ScreenMemo.set("tunnel.device.\(deviceId)", e) }
+            else if events == nil { events = [] }
+        }
     }
 
     private func row(_ k: String, _ v: String) -> some View {
@@ -434,6 +481,12 @@ struct TunnelSettings: View {
     @State private var share: ShareTarget?
     @State private var exporting = false
     @FocusState private var lockFocused: Bool
+
+    init(store: TunnelStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        _passkeys = State(initialValue: ScreenMemo.get("tunnel.passkeys"))
+    }
 
     var body: some View {
         ScrollView {
@@ -620,7 +673,10 @@ struct TunnelSettings: View {
     }
 
     private func loadPasskeys() async {
-        if let p = try? await store.passkeys() { withAnimation(Motion.quick) { passkeys = p } }
+        if let p = try? await store.passkeys() {
+            withAnimation(Motion.quick) { passkeys = p }
+            ScreenMemo.set("tunnel.passkeys", p)
+        }
         else if passkeys == nil { passkeys = [] }
     }
 
@@ -750,6 +806,11 @@ struct TrashView: View {
     @State private var forever: ForeverTarget?
     @State private var confirmEmpty = false
 
+    init(store: TunnelStore) {
+        self.store = store
+        _trash = State(initialValue: ScreenMemo.get("tunnel.trash"))
+    }
+
     enum ForeverTarget: Identifiable {
         case item(TItem), chat(TTrashChat)
         var id: String { switch self { case .item(let i): return "i\(i.id)"; case .chat(let c): return "c\(c.id)" } }
@@ -838,7 +899,11 @@ struct TrashView: View {
     }
 
     private func reload() async {
-        do { let t = try await store.trashList(); withAnimation(Motion.standard) { trash = t } }
+        do {
+            let t = try await store.trashList()
+            withAnimation(Motion.standard) { trash = t }
+            ScreenMemo.set("tunnel.trash", t)                       // memory only, refreshed on every visit
+        }
         catch is CancellationError {}
         catch { store.toaster.show(error.localizedDescription, tone: .bad) }
     }

@@ -18,7 +18,7 @@ extension EnvironmentValues {
 
 struct MusicRoot: View {
     let goHome: () -> Void
-    @StateObject private var store = MusicStore()
+    @StateObject private var store = AppStores.shared.music
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -41,7 +41,7 @@ struct MusicRoot: View {
             }
         }
         .modifier(ToastHost(toaster: store.toaster))
-        .task { await store.start() }
+        .task { await store.enter() }
         .onChange(of: phase) { _, p in
             if p == .active, store.gate.needsRetry { Task { await store.start() } }
             if p == .background { store.preview.stop() }
@@ -53,9 +53,16 @@ struct MusicRoot: View {
 struct MusicTabs: View {
     @ObservedObject var store: MusicStore
     let goHome: () -> Void
-    @State private var tab: MusicTab = .search
-    @State private var paths: [MusicTab: [MusicRoute]] = [:]
+    @State private var tab: MusicTab
+    @State private var paths: [MusicTab: [MusicRoute]]
     @Environment(\.appAccent) private var accent
+
+    init(store: MusicStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        _tab = State(initialValue: store.uiTab)          // back where you were
+        _paths = State(initialValue: store.uiPaths)
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -90,6 +97,8 @@ struct MusicTabs: View {
                 try? await Task.sleep(nanoseconds: j?.isRunning == true ? 4_000_000_000 : 60_000_000_000)
             }
         }
+        .onChange(of: tab) { _, t in store.uiTab = t }
+        .onChange(of: paths) { _, p in store.uiPaths = p }
         .onAppear {
             guard Demo.isOn, let s = Demo.screen else { return }
             switch s {
@@ -136,7 +145,7 @@ struct Artwork: View {
     var size: CGFloat = 48
     var round = false
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: Motion.quick)) { phase in
+        CachedAsyncImage(url: url, transaction: Transaction(animation: Motion.quick)) { phase in
             if let i = phase.image { i.resizable().scaledToFill() } else { Palette.surface3 }
         }
         .frame(width: size, height: size)
@@ -369,9 +378,17 @@ struct PreviewBar: View {
 struct MusicSearch: View {
     @ObservedObject var store: MusicStore
     let goHome: () -> Void
-    @State private var query = ""
+    @State private var query: String
     @State private var result: MSearch?
     @State private var genre: MGenre?
+
+    init(store: MusicStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        _query = State(initialValue: store.searchQuery)    // the last search, as it was
+        _result = State(initialValue: store.searchResult)
+        _genre = State(initialValue: store.searchGenre)
+    }
     @State private var loading = false
     @State private var error: String?
     @State private var genreOpen = false
@@ -415,7 +432,13 @@ struct MusicSearch: View {
 
     private func run() async {
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { result = nil; genre = nil; error = nil; return }
+        guard !q.isEmpty else {
+            result = nil; genre = nil; error = nil
+            store.searchQuery = ""; store.searchResult = nil; store.searchGenre = nil
+            return
+        }
+        // Coming back to the tab: the results for this query are already on screen.
+        if q == store.searchQuery.trimmingCharacters(in: .whitespaces), result != nil { return }
         try? await Task.sleep(nanoseconds: 400_000_000)
         guard !Task.isCancelled else { return }
         loading = true; error = nil
@@ -423,6 +446,7 @@ struct MusicSearch: View {
             let (r, g) = try await store.search(q)
             guard !Task.isCancelled else { return }
             withAnimation(Motion.quick) { result = r; genre = g?.match == true ? g : nil }
+            store.searchQuery = query; store.searchResult = r; store.searchGenre = genre
         } catch is CancellationError {
         } catch let e { error = e.localizedDescription }
         loading = false
@@ -565,6 +589,12 @@ struct MusicExplore: View {
     @State private var confirmAlbum: MAlbumSummary?
     @State private var heroIndex = 0
 
+    init(store: MusicStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        _feed = State(initialValue: store.exploreFeed)     // last feed (memory or disk): no skeleton
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xxl) {
@@ -644,7 +674,11 @@ struct MusicExplore: View {
         .navigationTitle("Explore")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
-        .task { if feed == nil { await load(force: false) } }
+        .task {
+            // Refresh quietly in place when what's shown is older than 5 minutes.
+            let fresh = store.feedLoadedAt.map { Date().timeIntervalSince($0) < 300 } ?? false
+            if feed == nil || !fresh { await load(force: false) }
+        }
         .confirmationDialog("Download this album?", isPresented: Binding(get: { confirmAlbum != nil }, set: { if !$0 { confirmAlbum = nil } }),
                             titleVisibility: .visible) {
             Button("Download \u{201C}\(confirmAlbum?.name ?? "")\u{201D}") {
@@ -659,7 +693,7 @@ struct MusicExplore: View {
         TabView(selection: $heroIndex) {
             ForEach(Array(slides.enumerated()), id: \.element.id) { i, a in
                 ZStack(alignment: .bottomLeading) {
-                    AsyncImage(url: a.images?.first?.url.flatMap(URL.init(string:))) { p in
+                    CachedAsyncImage(url: a.images?.first?.url.flatMap(URL.init(string:))) { p in
                         if let i = p.image { i.resizable().scaledToFill() } else { Palette.surface2 }
                     }
                     .frame(maxWidth: .infinity).frame(height: 240).clipped()
@@ -706,14 +740,17 @@ struct MusicExplore: View {
     private func load(force: Bool) async {
         do {
             let f = try await store.feed(force: force)
-            withAnimation(Motion.standard) { feed = f; error = nil }
+            if feed == nil { withAnimation(Motion.standard) { feed = f; error = nil } } else { feed = f; error = nil }
         } catch is CancellationError {
-        } catch let e { if feed == nil { error = e.localizedDescription } else { store.report(e) } }
+        } catch let e {
+            if feed == nil { error = e.localizedDescription }
+            else if force { store.report(e) }               // a quiet refresh behind cached data stays quiet
+        }
     }
 
     private func reshuffle() async {
         shuffling = true
-        do { let f = try await store.reshuffle(); withAnimation(Motion.standard) { feed = f }; store.toaster.show("Fresh picks loaded", tone: .ok) }
+        do { let f = try await store.reshuffle(); withAnimation(Motion.standard) { feed = f }; store.exploreFeed = f; store.toaster.show("Fresh picks loaded", tone: .ok) }
         catch { store.report(error) }
         shuffling = false
     }
@@ -728,6 +765,12 @@ struct ArtistPage: View {
     @State private var page: MArtistPage?
     @State private var error: String?
     @State private var group = "album"
+
+    init(store: MusicStore, artistId: String) {
+        self.store = store
+        self.artistId = artistId
+        _page = State(initialValue: ScreenMemo.get("music.artist.\(artistId)"))
+    }
 
     var body: some View {
         ScrollView {
@@ -776,9 +819,13 @@ struct ArtistPage: View {
         .navigationTitle(page?.artist.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            do { page = try await store.artist(artistId) }
+            do {
+                let p = try await store.artist(artistId)
+                page = p
+                ScreenMemo.set("music.artist.\(artistId)", p)
+            }
             catch is CancellationError {}
-            catch let e { error = e.localizedDescription }
+            catch let e { if page == nil { error = e.localizedDescription } }
         }
     }
 
@@ -838,6 +885,12 @@ struct AlbumPage: View {
     @State private var confirm = false
     @State private var queuing = false
 
+    init(store: MusicStore, albumId: String) {
+        self.store = store
+        self.albumId = albumId
+        _album = State(initialValue: ScreenMemo.get("music.album.\(albumId)"))
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
@@ -890,9 +943,13 @@ struct AlbumPage: View {
         .navigationTitle(album?.name ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            do { album = try await store.album(albumId) }
+            do {
+                let a = try await store.album(albumId)
+                album = a
+                ScreenMemo.set("music.album.\(albumId)", a)
+            }
             catch is CancellationError {}
-            catch let e { error = e.localizedDescription }
+            catch let e { if album == nil { error = e.localizedDescription } }
         }
     }
 }

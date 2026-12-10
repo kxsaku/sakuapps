@@ -297,11 +297,21 @@ struct LWorkModuleItemDestination: View {
 
 extension LearnStore {
     func workAssignment(_ id: Int) async throws -> LWorkAssignment {
-        try await fetch("api/assignments/\(id)", timeout: 30)
+        try await fetchKept("api/assignments/\(id)", timeout: 30)
     }
 
     func workQuizInfo(_ id: Int) async throws -> LWorkQuizInfo {
-        try await fetch("api/assignments/\(id)/quiz-info", timeout: 40)
+        try await fetchKept("api/assignments/\(id)/quiz-info", timeout: 40)
+    }
+
+    /// The dashboard's row for an assignment (title, course, due), for drawing a page header before it loads.
+    func knownAssignment(_ id: Int) -> LAssignment? {
+        guard let d = dashboard else { return nil }
+        if let m = d.missing?.first(where: { $0.id == id }) { return m }
+        for list in d.grouped_upcoming.values {
+            if let a = list.first(where: { $0.id == id }) { return a }
+        }
+        return nil
     }
 
     /// Keyword-based "discussion" / "essay" / "other" (no AI, no writes).
@@ -747,6 +757,9 @@ struct LWorkAssignmentScreen: View {
         self.onAIWrite = onAIWrite
         self.onCanvasLink = onCanvasLink
         _manualType = State(initialValue: UserDefaults.standard.string(forKey: "learn.ai-type-\(assignmentId)"))
+        // Last kept replies: the page draws at once; `load` (which runs right away) refreshes it in place.
+        _a = State(initialValue: store.kept("api/assignments/\(assignmentId)", as: LWorkAssignment.self))
+        _quiz = State(initialValue: store.kept("api/assignments/\(assignmentId)/quiz-info", as: LWorkQuizInfo.self))
     }
 
     private var subState: String? { stateOverride ?? a?.sub_state }
@@ -777,7 +790,7 @@ struct LWorkAssignmentScreen: View {
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.interactively)
         .background(Palette.bg)
-        .navigationTitle(a?.title ?? "Assignment")
+        .navigationTitle(a?.title ?? store.knownAssignment(assignmentId)?.name ?? "Assignment")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .task(id: pollActive) {
@@ -911,10 +924,21 @@ struct LWorkAssignmentScreen: View {
     }
 
     private var skeleton: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            Placeholder(width: 60, height: 12)
+        let known = store.knownAssignment(assignmentId)
+        return VStack(alignment: .leading, spacing: Space.l) {
+            if let k = known, let cn = store.course(k.course_id)?.name, !cn.isEmpty {
+                Text(cn.components(separatedBy: " : ").first ?? cn)
+                    .font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1)
+            } else {
+                Placeholder(width: 60, height: 12)
+            }
             Card {
-                Placeholder(width: 240, height: 18)
+                if let k = known {
+                    Text(k.name).font(Type_.headline).foregroundStyle(Palette.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Placeholder(width: 240, height: 18)
+                }
                 HStack(spacing: Space.l) {
                     VStack(alignment: .leading, spacing: 4) { Placeholder(width: 30, height: 10); Placeholder(width: 90, height: 14) }
                     VStack(alignment: .leading, spacing: 4) { Placeholder(width: 30, height: 10); Placeholder(width: 40, height: 14) }

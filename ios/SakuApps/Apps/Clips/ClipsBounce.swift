@@ -72,8 +72,12 @@ struct ClipsBounce: View {
         .navigationTitle("Bounce")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .onAppear {
+            if d == nil { d = store.known(ClipsStore.bouncePath(hours: hours, show: show)) }
+            if reader == nil { reader = ScreenMemo.get("clips.api/bounce/reader", as: CReader.self) }   // memory only
+        }
         .task(id: "\(hours)|\(show)|\(store.stamp)") { await load() }
-        .task { if reader == nil { reader = try? await store.bounceReader() } }
+        .task { if let r = try? await store.bounceReader() { reader = r } }
         .sheet(isPresented: Binding(get: { sheetIDs != nil }, set: { if !$0 { sheetIDs = nil } })) {
             if let ids = sheetIDs {
                 ClipsBouncePostSheet(count: ids.count) { mode, every, start in send(ids, mode: mode, every: every, start: start) }

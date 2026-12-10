@@ -6,7 +6,7 @@ import WebKit
 
 struct LearnRoot: View {
     let goHome: () -> Void
-    @StateObject private var store = LearnStore()
+    @StateObject private var store = AppStores.shared.learn
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -29,7 +29,7 @@ struct LearnRoot: View {
             }
         }
         .modifier(ToastHost(toaster: store.toaster))
-        .task { await store.start() }
+        .task { await store.enter() }
         .onChange(of: phase) { _, p in
             guard p == .active else { return }
             if store.gate.needsRetry { Task { await store.start() } }
@@ -61,8 +61,8 @@ struct LearnWriterTarget: Identifiable, Hashable {
 struct LearnTabs: View {
     @ObservedObject var store: LearnStore
     let goHome: () -> Void
-    @State private var tab: LearnTab = .today
-    @State private var paths: [LearnTab: [LearnRoute]] = [:]
+    @State private var tab: LearnTab
+    @State private var paths: [LearnTab: [LearnRoute]]
     @State private var searchOpen = false
     @State private var settingsOpen = false
     @State private var settingsTab = "general"
@@ -72,6 +72,14 @@ struct LearnTabs: View {
     @State private var safari: IdentifiedURL?
     @Environment(\.appAccent) private var accent
     @ObservedObject private var link = DeepLink.shared
+
+    init(store: LearnStore, goHome: @escaping () -> Void) {
+        _store = ObservedObject(wrappedValue: store)
+        self.goHome = goHome
+        // Back where the user left SakuLearn (same tab, same pages); demo screens and deep links override below.
+        _tab = State(initialValue: Demo.isOn ? .today : store.savedTab)
+        _paths = State(initialValue: Demo.isOn ? [:] : store.savedPaths)
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -126,10 +134,15 @@ struct LearnTabs: View {
             NavigationStack { LSetSetupScreen(store: store, onDone: { needsSetup = false; Task { await store.refresh(force: true) } }) }
         }
         .task {
-            if !Demo.isOn, await store.settingsSetupComplete() == false { needsSetup = true }
+            if !Demo.isOn, !store.setupChecked {
+                let complete = await store.settingsSetupComplete()
+                if complete == false { needsSetup = true } else if complete == true { store.setupChecked = true }
+            }
         }
         .onAppear { followLink(); if Demo.isOn, let s = Demo.screen { openDemo(s) } }
         .onReceive(link.$pending) { _ in followLink() }
+        .onChange(of: tab) { _, t in store.savedTab = t }
+        .onChange(of: paths) { _, p in store.savedPaths = p }
     }
 
     /// sakuapps://learn/course/<c>/assignment/<a> or /course/<c> from a SakuLearn notification.

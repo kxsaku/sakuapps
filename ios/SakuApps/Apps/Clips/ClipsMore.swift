@@ -97,6 +97,7 @@ struct ClipsLog: View {
         .navigationTitle("Log")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .onAppear { if rows == nil { rows = store.known(ClipsStore.eventsPath(level == "all" ? nil : level)) } }
         .task(id: "\(level)|\(store.stamp)") { await load() }
     }
     private func load() async {
@@ -168,6 +169,13 @@ struct ClipsSources: View {
         .background(Palette.bg)
         .navigationTitle("Sources")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if creators == nil, sources == nil {
+                let c: [CCreator]? = store.known("api/creators")
+                let r: [CSourceRow]? = store.known("api/sources")
+                if c != nil && r != nil { creators = c; sources = r }
+            }
+        }
         .task(id: store.stamp) { await load() }
         .refreshable { await load() }
         .alert("Block this creator?", isPresented: Binding(get: { blockAsk != nil }, set: { if !$0 { blockAsk = nil } }), presenting: blockAsk) { c in
@@ -291,6 +299,12 @@ struct WhatWorks: View {
         .navigationTitle("What works")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .onAppear {
+            if w == nil, let v: CWorks = store.known("api/works") {
+                w = v
+                breakingOn = v.breaking?.enabled ?? false; autopost = v.breaking?.autopost ?? false; drivesMix = v.drives_mix ?? true
+            }
+        }
         .task(id: store.stamp) { await load() }
         .confirmationDialog("Post breaking clips without your approval?", isPresented: $confirmAutopost, titleVisibility: .visible) {
             Button("Post them automatically") { autopost = true; save("breaking_autopost", true) }
@@ -522,6 +536,10 @@ struct ClipsLearned: View {
         .navigationTitle("What it learned")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .onAppear {
+            // Saved copy first; the notes field shows the saved notes too, and load() re-seeds it from the server.
+            if t == nil, let k: CTaste = store.known("api/taste") { t = k; if !seeded { notes = k.notes ?? "" } }
+        }
         .task(id: store.stamp) { await load() }
     }
 
@@ -636,6 +654,7 @@ struct DirectIt: View {
         .navigationTitle("Direct it")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .onAppear { if rows == nil { rows = store.known("api/directions") } }
         .task(id: store.stamp) {
             // poll every 4 s while one is pending
             while !Task.isCancelled {
@@ -739,6 +758,7 @@ struct ClipsCampaigns: View {
         .navigationTitle("Campaigns")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .onAppear { if list == nil { list = store.known("api/campaigns") } }
         .task(id: store.stamp) { await load() }
         .alert("Budget used", isPresented: Binding(get: { budgetFor != nil }, set: { if !$0 { budgetFor = nil } }), presenting: budgetFor) { c in
             TextField("e.g. 35", text: $budget).keyboardType(.decimalPad)
@@ -941,6 +961,7 @@ struct ClipsStats: View {
         .navigationTitle("Stats")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
+        .onAppear { if s == nil { s = store.known("api/stats") } }
         .task { await load() }
     }
 

@@ -46,20 +46,43 @@ enum HomeOrder {
 }
 
 // MARK: - Home
+//
+// How the layouts morph: there is ONE set of tiles, one per app, that never leaves the view tree. Each
+// layout is just a different set of numbers for the same tile (frame, icon size, title size and position,
+// surface opacity, deck depth), computed by HomeMetrics. Switching layout changes the numbers inside one
+// spring (Motion.home), so every tile glides from where it is to where it goes: no cross-fade copies, no
+// re-identified views, no reflowing text. Text that only exists in some layouts (summaries, chevron,
+// Open pill) is always present and fades with LateFade, which hides it early when leaving and shows it
+// late when arriving. Springs retarget with velocity, so tapping another layout mid-flight just bends
+// the path. The deck pages with its own drag (1:1 under the finger, velocity handed to the settle spring).
 
 /// The SakuApps home screen: four layouts that morph into each other, user order, app icons.
 struct HomeView: View {
     let open: (SakuApp) -> Void
+    /// False while the lock screen is up; the content settles in as one piece when it turns true.
+    var revealed: Bool = true
+    /// Shared with the lock screen so the wordmark glides from there into the header.
+    var brand: Namespace.ID? = nil
+    /// Where each tile is, for the zoom into and out of an app.
+    var hero: HeroAnchors? = nil
+    /// The app open on top of the home screen, if any.
+    var current: SakuApp? = nil
 
     @AppStorage("home.layout") private var layoutRaw = HomeLayout.list.rawValue
     @AppStorage("home.order") private var orderRaw = ""
-    @State private var appeared = false
     @State private var arranging = false
     @State private var inbox = false
-    @Namespace private var ns
+    /// Deck position in cards (fractional while dragging or settling).
+    @State private var page: CGFloat = 0
+    @State private var dragStart: CGFloat?
+    @State private var dragIsHorizontal: Bool?
+    @State private var suppressTap = false
+    @State private var probe = ValueBox()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var layout: HomeLayout { HomeLayout(rawValue: layoutRaw) ?? .list }
     private var apps: [SakuApp] { HomeOrder.apps(orderRaw) }
+    private var focusIndex: Int { Int(min(max(page.rounded(), 0), CGFloat(max(apps.count - 1, 0)))) }
 
     private var dateLine: String {
         let f = DateFormatter(); f.dateFormat = "EEEE, MMMM d"
@@ -67,71 +90,224 @@ struct HomeView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.xl) {
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 0) {
                 header
-                LayoutSwitcher(selection: Binding(get: { layout }, set: { l in
-                    withAnimation(.spring(response: 0.48, dampingFraction: 0.86)) { layoutRaw = l.rawValue }
-                }))
-                content
+                VStack(alignment: .leading, spacing: 0) {
+                    LayoutSwitcher(selection: layout) { select($0, proxy: proxy) }
+                        .padding(.top, Space.l)
+                    GeometryReader { area in
+                        board(area.size)
+                    }
+                    .padding(.top, Space.l)
+                }
+                // Launch: everything below the header settles in as one piece, not row by row.
+                .opacity(revealed ? 1 : 0)
+                .offset(y: revealed || reduceMotion ? 0 : 28)
             }
-            .padding(.bottom, Space.xxl)
         }
-        .scrollIndicators(.hidden)
-        .background(HomeBackdrop(apps: apps))
+        .coordinateSpace(name: HomeSpace.name)
+        .background(HomeBackdrop(apps: apps, page: page, deck: layout == .deck))
         .sensoryFeedback(.selection, trigger: layoutRaw)
+        .sensoryFeedback(trigger: focusIndex) { (_, _) -> SensoryFeedback? in
+            if layout == .deck { return SensoryFeedback.selection }
+            return nil
+        }
         .sheet(isPresented: $arranging) {
             HomeSettingsSheet(layoutRaw: $layoutRaw, orderRaw: $orderRaw)
         }
         .sheet(isPresented: $inbox) { InboxSheet(open: open) }
-        .onAppear {
-            if Demo.isOn, let s = Demo.screen {
-                switch s {
-                case "home.cards": layoutRaw = HomeLayout.cards.rawValue
-                case "home.icons": layoutRaw = HomeLayout.icons.rawValue
-                case "home.deck": layoutRaw = HomeLayout.deck.rawValue
-                case "home.arrange": layoutRaw = HomeLayout.cards.rawValue; arranging = true
-                case "home.inbox": layoutRaw = HomeLayout.list.rawValue; inbox = true
-                default: layoutRaw = HomeLayout.list.rawValue
-                }
-            }
-            withAnimation(.spring(response: 0.6, dampingFraction: 0.86)) { appeared = true }
+        .onAppear(perform: applyDemo)
+        .onChange(of: current) { _, app in
+            // Opened from somewhere other than its card (inbox, link, last app): put its card in front, unseen,
+            // so closing the app lands on it.
+            guard let app, layout == .deck, let i = apps.firstIndex(of: app), i != focusIndex else { return }
+            setPageNow(CGFloat(i))
         }
     }
+
+    private func applyDemo() {
+        guard Demo.isOn, let s = Demo.screen else { return }
+        if s.hasPrefix("home.deck") {
+            layoutRaw = HomeLayout.deck.rawValue
+            // home.deck.2 = deck showing the second card.
+            if let n = Int(s.split(separator: ".").last ?? ""), n >= 1 { page = CGFloat(min(n - 1, apps.count - 1)) }
+            return
+        }
+        switch s {
+        case "home.cards": layoutRaw = HomeLayout.cards.rawValue
+        case "home.icons": layoutRaw = HomeLayout.icons.rawValue
+        case "home.arrange": layoutRaw = HomeLayout.cards.rawValue; arranging = true
+        case "home.inbox": layoutRaw = HomeLayout.list.rawValue; inbox = true
+        default: layoutRaw = HomeLayout.list.rawValue
+        }
+    }
+
+    // MARK: Header
 
     private var header: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text(dateLine).font(Type_.callout).foregroundStyle(Palette.text3)
-                Text("SakuApps").font(Type_.display).foregroundStyle(Palette.text)
+                    .opacity(revealed ? 1 : 0)
+                wordmark
             }
             Spacer()
-            InboxBell { inbox = true }
-            Button { arranging = true } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Palette.text2)
-                    .frame(width: 40, height: 40)
-                    .background(Palette.surface2, in: Circle())
+            HStack(spacing: Space.s) {
+                InboxBell { inbox = true }
+                Button { arranging = true } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Palette.text2)
+                        .frame(width: 40, height: 40)
+                        .background(Palette.surface2, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressScale(amount: 0.92))
+                .accessibilityLabel("Home screen settings")
             }
-            .buttonStyle(PressScale())
-            .accessibilityLabel("Home screen settings")
+            .opacity(revealed ? 1 : 0)
         }
         .padding(.horizontal, Space.l)
         .padding(.top, Space.l)
     }
 
-    @ViewBuilder private var content: some View {
-        switch layout {
-        case .list: listLayout
-        case .cards: cardsLayout
-        case .icons: iconsLayout
-        case .deck: DeckLayout(apps: apps, ns: ns, appeared: appeared, open: open, menu: { AnyView(menu($0)) })
+    /// The wordmark. While the lock screen is up it is a hidden placeholder (it keeps the space); when the
+    /// lock goes, it is inserted matched to the lock screen's wordmark and glides up into place.
+    @ViewBuilder private var wordmark: some View {
+        let text = Text("SakuApps").font(Type_.display).foregroundStyle(Palette.text)
+        if let brand {
+            if revealed {
+                text.matchedGeometryEffect(id: "brand", in: brand).transition(.identity)
+            } else {
+                text.hidden()
+            }
+        } else {
+            text
         }
     }
 
-    private func entrance(_ i: Int) -> Entrance {
-        Entrance(shown: appeared, delay: Double(i) * 0.045)
+    // MARK: Board
+
+    private func board(_ size: CGSize) -> some View {
+        let m = HomeMetrics(size: size, count: apps.count, flat: reduceMotion)
+        publishAnchors(m)
+        let height = m.height(layout)
+        return ScrollView(.vertical) {
+            VStack(spacing: 0) {
+                Color.clear.frame(height: 0).id(HomeSpace.top)
+                ZStack(alignment: .topLeading) {
+                    ListPanel(count: apps.count, rowH: HomeMetrics.rowH, inset: HomeMetrics.listTextX)
+                        .frame(width: m.rowW, height: HomeMetrics.rowH * CGFloat(apps.count))
+                        .offset(x: HomeMetrics.margin)
+                        .modifier(LateFade(progress: layout == .list ? 1 : 0))
+                        .allowsHitTesting(false)
+
+                    ForEach(Array(apps.enumerated()), id: \.element) { i, app in
+                        tile(app, index: i, metrics: m)
+                    }
+
+                    DeckIndicator(apps: apps, page: page) { i in
+                        withAnimation(Motion.home) { page = CGFloat(i) }
+                    }
+                    .frame(width: size.width)
+                    .offset(y: m.deckIndicatorY)
+                    .modifier(LateFade(progress: layout == .deck ? 1 : 0))
+                    .allowsHitTesting(layout == .deck)
+
+                    // Reports the deck's on-screen position every frame, so a drag can catch it mid-settle.
+                    Color.clear.frame(width: 1, height: 1)
+                        .modifier(PageProbe(value: page, box: probe))
+                        .allowsHitTesting(false)
+                }
+                .frame(width: size.width, height: height, alignment: .topLeading)
+                .contentShape(Rectangle())
+                .simultaneousGesture(deckDrag(m), including: layout == .deck ? .all : .subviews)
+                // Under Reduce Motion a layout change is a short dissolve instead of a morph.
+                .id(reduceMotion ? layoutRaw : "board")
+                .transition(.opacity)
+                .background(
+                    GeometryReader { p in
+                        Color.clear
+                            .onAppear { hero?.boardOrigin = p.frame(in: CoordinateSpace.named(HomeSpace.name)).origin }
+                            .onChange(of: p.frame(in: CoordinateSpace.named(HomeSpace.name)).origin) { _, o in
+                                hero?.boardOrigin = o
+                            }
+                    }
+                )
+            }
+            .padding(.bottom, Space.l)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDisabled(layout == .deck)
+    }
+
+    private func tile(_ app: SakuApp, index i: Int, metrics m: HomeMetrics) -> some View {
+        let spec = m.spec(index: i, layout: layout, page: page, titleWidth: HomeMetrics.iconTitleWidth(app.name))
+        return Button { tapped(app, index: i) } label: {
+            HomeTileFace(app: app, spec: spec, layout: layout, widths: m.summaryWidths)
+        }
+        .buttonStyle(TileButtonStyle(layout: layout))
+        .disabled(!app.isReady)
+        .contextMenu { menu(app) }
+        .accessibilityLabel(app.name)
+        .accessibilityHint(app.summary)
+        .scaleEffect(spec.scale)
+        .rotation3DEffect(.degrees(spec.rotation), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+        .opacity(spec.opacity)
+        .offset(x: spec.frame.minX, y: spec.frame.minY)
+        .zIndex(spec.z)
+        .allowsHitTesting(spec.opacity > 0.3)
+    }
+
+    private func publishAnchors(_ m: HomeMetrics) {
+        guard let hero else { return }
+        var out: [SakuApp: HeroAnchors.Source] = [:]
+        for (i, app) in apps.enumerated() {
+            let s = m.spec(index: i, layout: layout, page: page, titleWidth: HomeMetrics.iconTitleWidth(app.name))
+            switch layout {
+            case .icons:
+                let r = CGRect(x: s.frame.minX + s.iconOrigin.x, y: s.frame.minY + s.iconOrigin.y,
+                               width: s.iconSize, height: s.iconSize)
+                out[app] = HeroAnchors.Source(rect: r, radius: s.iconSize * 0.225, face: .icon)
+            case .list:
+                out[app] = HeroAnchors.Source(rect: s.frame, radius: 0, face: .plain)
+            case .cards:
+                out[app] = HeroAnchors.Source(rect: s.frame, radius: s.radius, face: .card)
+            case .deck:
+                let w = s.frame.width * s.scale, h = s.frame.height * s.scale
+                let r = CGRect(x: s.frame.midX - w / 2, y: s.frame.midY - h / 2, width: w, height: h)
+                out[app] = HeroAnchors.Source(rect: r, radius: s.radius * s.scale, face: .card)
+            }
+        }
+        hero.local = out
+    }
+
+    // MARK: Actions
+
+    private func select(_ l: HomeLayout, proxy: ScrollViewProxy) {
+        guard l != layout else { return }
+        withAnimation(Motion.motion(Motion.home, reduced: reduceMotion)) {
+            layoutRaw = l.rawValue
+            proxy.scrollTo(HomeSpace.top, anchor: .top)
+        }
+    }
+
+    private func tapped(_ app: SakuApp, index i: Int) {
+        if suppressTap { return }
+        if layout == .deck && i != focusIndex {
+            // A card at the side comes to the front first; a second tap opens it.
+            withAnimation(Motion.home) { page = CGFloat(i) }
+            return
+        }
+        open(app)
+    }
+
+    private func setPageNow(_ p: CGFloat) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { page = p }
     }
 
     @ViewBuilder private func menu(_ app: SakuApp) -> some View {
@@ -148,228 +324,372 @@ struct HomeView: View {
         guard let i = list.firstIndex(of: app) else { return }
         let j = min(max(i + d, 0), list.count - 1)
         list.swapAt(i, j)
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) { orderRaw = HomeOrder.raw(list) }
+        let followFocus = layout == .deck && i == focusIndex
+        withAnimation(Motion.motion(Motion.home, reduced: reduceMotion)) {
+            orderRaw = HomeOrder.raw(list)
+            if followFocus { page = CGFloat(j) }
+        }
     }
 
-    // MARK: List
+    // MARK: Deck paging
 
-    private var listLayout: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(apps.enumerated()), id: \.element) { i, app in
-                if i > 0 { Rectangle().fill(Palette.line).frame(height: 1).padding(.leading, Space.l + 46 + Space.m) }
-                Button { open(app) } label: {
-                    HStack(spacing: Space.m) {
-                        AppIcon(app: app, size: 46)
-                            .matchedGeometryEffect(id: "icon-\(app.rawValue)", in: ns)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(app.name).font(Type_.headline).foregroundStyle(app.isReady ? Palette.text : Palette.text3)
-                                .matchedGeometryEffect(id: "name-\(app.rawValue)", in: ns)
-                            Text(app.isReady ? app.summary : "Coming in a later update")
-                                .font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1)
-                        }
-                        Spacer(minLength: Space.s)
-                        if app.isReady {
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Palette.text3)
-                        }
-                    }
-                    .padding(.horizontal, Space.l)
-                    .frame(minHeight: 70)
-                    .contentShape(Rectangle())
+    private func deckDrag(_ m: HomeMetrics) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .local)
+            .onChanged { v in
+                if dragStart == nil {
+                    // Catch the deck exactly where it is on screen, even halfway through a settle.
+                    let now = probe.value
+                    dragStart = now
+                    dragIsHorizontal = nil
+                    setPageNow(now)
                 }
-                .buttonStyle(RowPressStyle())
-                .disabled(!app.isReady)
-                .contextMenu { menu(app) }
-                .modifier(entrance(i))
-            }
-        }
-        .background(Palette.surface1, in: RoundedRectangle(cornerRadius: Radius.l, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
-        .padding(.horizontal, Space.l)
-    }
-
-    // MARK: Cards
-
-    private var cardsLayout: some View {
-        let cols = [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)]
-        return LazyVGrid(columns: cols, spacing: Space.m) {
-            ForEach(Array(apps.enumerated()), id: \.element) { i, app in
-                Button { open(app) } label: { card(app) }
-                    .buttonStyle(PressScale())
-                    .disabled(!app.isReady)
-                    .contextMenu { menu(app) }
-                    .modifier(entrance(i))
-            }
-        }
-        .padding(.horizontal, Space.l)
-    }
-
-    private func card(_ app: SakuApp) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.l, style: .continuous)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                AppIcon(app: app, size: 50)
-                    .matchedGeometryEffect(id: "icon-\(app.rawValue)", in: ns)
-                Spacer()
-                if !app.isReady {
-                    Text("Soon").font(Type_.micro).foregroundStyle(Palette.text3)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Palette.surface3, in: Capsule())
+                if dragIsHorizontal == nil, max(abs(v.translation.width), abs(v.translation.height)) > 8 {
+                    dragIsHorizontal = abs(v.translation.width) > abs(v.translation.height)
                 }
+                guard dragIsHorizontal == true, let start = dragStart else { return }
+                suppressTap = true
+                setPageNow(rubberBand(start - v.translation.width / m.pitch))
             }
-            Spacer(minLength: Space.m)
-            Text(app.name).font(Type_.headline).foregroundStyle(app.isReady ? Palette.text : Palette.text3)
-                .matchedGeometryEffect(id: "name-\(app.rawValue)", in: ns)
-            Text(app.summary).font(Type_.caption).foregroundStyle(Palette.text3)
-                .lineLimit(2, reservesSpace: true)
-                .multilineTextAlignment(.leading)
-                .padding(.top, 2)
+            .onEnded { v in
+                let start = dragStart
+                let horizontal = dragIsHorizontal == true
+                dragStart = nil
+                dragIsHorizontal = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { suppressTap = false }
+                guard horizontal, let start else { return }
+                let last = CGFloat(max(apps.count - 1, 0))
+                let from = start.rounded()
+                var target = (start - v.predictedEndTranslation.width / m.pitch).rounded()
+                target = min(max(target, from - 2), from + 2)     // a hard flick moves two cards at most
+                target = min(max(target, 0), last)
+                let pagesPerSecond = -Double(v.velocity.width / m.pitch)
+                let distance = Double(target - page)
+                let relative = abs(distance) > 0.001 ? pagesPerSecond / distance : 0
+                withAnimation(Motion.settle(velocity: min(max(relative, -4), 30))) { page = target }
+            }
+    }
+
+    /// Past either end the deck follows the finger with growing resistance (UIScrollView-style).
+    private func rubberBand(_ x: CGFloat) -> CGFloat {
+        let last = CGFloat(max(apps.count - 1, 0))
+        func band(_ o: CGFloat) -> CGFloat { (1 - 1 / (o * 0.55 + 1)) * 0.6 }
+        if x < 0 { return -band(-x) }
+        if x > last { return last + band(x - last) }
+        return x
+    }
+}
+
+enum HomeSpace {
+    static let name = "home"
+    static let top = "home.board.top"
+}
+
+// MARK: - Geometry of every layout
+
+/// Everything about one tile that changes between layouts. All values interpolate.
+struct TileSpec {
+    var frame: CGRect = .zero
+    var radius: CGFloat = Radius.l
+    var surface: Double = 0        // the tile's own card background
+    var cardGlow: Double = 0
+    var deckGlow: Double = 0
+    var iconSize: CGFloat = 44
+    var iconOrigin: CGPoint = .zero
+    var titleSize: CGFloat = 17
+    var titleOrigin: CGPoint = .zero
+    var summaryOrigin: CGPoint = .zero
+    var chevronOrigin: CGPoint = .zero
+    var pillOrigin: CGPoint = .zero
+    var scale: CGFloat = 1
+    var rotation: Double = 0
+    var opacity: Double = 1
+    var depth: CGFloat = 0         // signed distance from the deck's front card
+    var focus: Double = 0          // 1 for the deck's front card
+    var z: Double = 0
+}
+
+struct SummaryWidths { let list: CGFloat; let cards: CGFloat; let deck: CGFloat }
+
+struct HomeMetrics {
+    let size: CGSize
+    let count: Int
+    /// Reduce Motion: no 3D tilt in the deck.
+    let flat: Bool
+
+    static let margin: CGFloat = Space.l
+    // List
+    static let rowH: CGFloat = 72
+    static let listIcon: CGFloat = 44
+    static let listTextX: CGFloat = 16 + 44 + 14
+    var rowW: CGFloat { size.width - 2 * Self.margin }
+    // Cards
+    static let gap: CGFloat = 12
+    var colW: CGFloat { (size.width - 2 * Self.margin - Self.gap) / 2 }
+    var cardRows: Int { (count + 1) / 2 }
+    var cardH: CGFloat {
+        let rows = CGFloat(max(cardRows, 1))
+        return min(168, max(132, (size.height - Space.l - (rows - 1) * Self.gap) / rows))
+    }
+    // Icons
+    static let bigIcon: CGFloat = 72
+    static let iconCellH: CGFloat = 102
+    static let iconRowGap: CGFloat = 18
+    var cellW: CGFloat { (size.width - 2 * Self.margin) / 3 }
+    var iconRows: Int { (count + 2) / 3 }
+    // Deck
+    static let deckGap: CGFloat = 12
+    static let deckTop: CGFloat = 6
+    var deckW: CGFloat { max(220, size.width - 88) }
+    var pitch: CGFloat { deckW + Self.deckGap }
+    var deckH: CGFloat { min(500, max(300, size.height - 64)) }
+    var deckIndicatorY: CGFloat { Self.deckTop + deckH + 22 }
+
+    var summaryWidths: SummaryWidths {
+        SummaryWidths(list: rowW - Self.listTextX - 36, cards: colW - 32, deck: deckW - 48)
+    }
+
+    func height(_ layout: HomeLayout) -> CGFloat {
+        switch layout {
+        case .list: return Self.rowH * CGFloat(count)
+        case .cards: return CGFloat(cardRows) * cardH + CGFloat(max(cardRows - 1, 0)) * Self.gap
+        case .icons: return 8 + CGFloat(iconRows) * Self.iconCellH + CGFloat(max(iconRows - 1, 0)) * Self.iconRowGap
+        case .deck: return deckIndicatorY + 30
         }
-        .padding(Space.l)
-        .frame(maxWidth: .infinity, minHeight: 172, alignment: .leading)
-        .background {
+    }
+
+    /// Line heights of San Francisco at these sizes (about 1.19 x point size).
+    private static func line(_ size: CGFloat) -> CGFloat { (size * 1.19).rounded() }
+
+    func spec(index i: Int, layout: HomeLayout, page: CGFloat, titleWidth: CGFloat) -> TileSpec {
+        var s = TileSpec()
+        // Stacking order always comes from deck distance, so nothing pops in front mid-morph.
+        let d = CGFloat(i) - page
+        s.z = -Double(abs(d))
+        switch layout {
+        case .list:
+            let h = Self.rowH
+            s.frame = CGRect(x: Self.margin, y: CGFloat(i) * h, width: rowW, height: h)
+            s.iconSize = Self.listIcon
+            s.iconOrigin = CGPoint(x: 16, y: (h - Self.listIcon) / 2)
+            let block = Self.line(17) + 2 + Self.line(13)
+            let top = ((h - block) / 2).rounded()
+            s.titleSize = 17
+            s.titleOrigin = CGPoint(x: Self.listTextX, y: top)
+            s.summaryOrigin = CGPoint(x: Self.listTextX, y: top + Self.line(17) + 2)
+            s.chevronOrigin = CGPoint(x: rowW - 16 - 9, y: (h - 16) / 2)
+            s.pillOrigin = CGPoint(x: Self.listTextX, y: h - 8)
+            s.radius = Radius.l
+        case .cards:
+            let row = i / 2, col = i % 2
+            let h = cardH
+            s.frame = CGRect(x: Self.margin + CGFloat(col) * (colW + Self.gap),
+                             y: CGFloat(row) * (h + Self.gap), width: colW, height: h)
+            s.surface = 1
+            s.cardGlow = 1
+            s.radius = 20
+            s.iconSize = 44
+            s.iconOrigin = CGPoint(x: 16, y: 16)
+            let summaryY = h - 14 - Self.line(13) * 2
+            s.titleSize = 17
+            s.titleOrigin = CGPoint(x: 16, y: summaryY - 2 - Self.line(17))
+            s.summaryOrigin = CGPoint(x: 16, y: summaryY)
+            s.chevronOrigin = CGPoint(x: colW - 16 - 9, y: 30)
+            s.pillOrigin = CGPoint(x: 16, y: h - 16 - 44)
+        case .icons:
+            let row = i / 3, col = i % 3
+            s.frame = CGRect(x: Self.margin + CGFloat(col) * cellW,
+                             y: 8 + CGFloat(row) * (Self.iconCellH + Self.iconRowGap), width: cellW, height: Self.iconCellH)
+            s.radius = Self.bigIcon * 0.225
+            s.iconSize = Self.bigIcon
+            s.iconOrigin = CGPoint(x: (cellW - Self.bigIcon) / 2, y: 0)
+            s.titleSize = 13
+            s.titleOrigin = CGPoint(x: ((cellW - titleWidth) / 2).rounded(), y: Self.bigIcon + 9)
+            s.summaryOrigin = CGPoint(x: 12, y: Self.bigIcon + 9 + Self.line(13) + 2)
+            s.chevronOrigin = CGPoint(x: cellW - 16 - 9, y: (Self.bigIcon - 16) / 2)
+            s.pillOrigin = CGPoint(x: 12, y: Self.iconCellH - 44)
+        case .deck:
+            let ad = abs(d)
+            let near = min(ad, 1)
+            let far = max(0, ad - 1)
+            let side: CGFloat = d < 0 ? -1 : 1
+            // Neighbours peek at the sides; the rest tuck in behind them, 9 pt apart, like a fanned deck.
+            let x = (size.width - deckW) / 2 + side * (near * pitch + min(far, 3) * 9)
+            let h = deckH
+            s.frame = CGRect(x: x, y: Self.deckTop, width: deckW, height: h)
+            s.surface = 1
+            s.deckGlow = 1
+            s.radius = 30
+            s.iconSize = 80
+            s.iconOrigin = CGPoint(x: 24, y: 24)
+            let pillY = h - 24 - 44
+            let summaryY = pillY - 16 - Self.line(16) * 2
+            s.titleSize = 30
+            s.titleOrigin = CGPoint(x: 24, y: summaryY - 6 - Self.line(30))
+            s.summaryOrigin = CGPoint(x: 24, y: summaryY)
+            s.pillOrigin = CGPoint(x: 24, y: pillY)
+            s.chevronOrigin = CGPoint(x: deckW - 24 - 9, y: 24 + 32)
+            s.scale = 1 - 0.07 * near - 0.04 * min(far, 2)
+            s.rotation = flat ? 0 : -Double(max(-1, min(1, d))) * 9
+            s.opacity = ad <= 1 ? 1 - 0.28 * Double(ad) : max(0, 0.72 - Double(far) * 0.5)
+            s.depth = max(-1, min(1, d))
+            s.focus = 1 - Double(near)
+        }
+        return s
+    }
+
+    /// Width of an app name at the Icons size, to centre it under the icon without a layout pass.
+    static func iconTitleWidth(_ name: String) -> CGFloat {
+        let font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        return ceil((name as NSString).size(withAttributes: [.font: font]).width)
+    }
+}
+
+// MARK: - Tile
+
+/// One app's tile in any layout. Every element is placed explicitly from the spec, so a layout change is
+/// pure interpolation of numbers.
+private struct HomeTileFace: View {
+    let app: SakuApp
+    let spec: TileSpec
+    let layout: HomeLayout
+    let widths: SummaryWidths
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: spec.radius, style: .continuous)
+        ZStack(alignment: .topLeading) {
+            // Light the front deck card throws on the "floor" below it.
+            Ellipse()
+                .fill(RadialGradient(colors: [app.accent.opacity(0.42), app.accent.opacity(0)],
+                                     center: .center, startRadius: 0, endRadius: spec.frame.width * 0.5))
+                .frame(width: spec.frame.width, height: 90)
+                .offset(y: spec.frame.height - 40)
+                .opacity(spec.deckGlow * spec.focus)
+
             ZStack {
                 Palette.surface1
-                RadialGradient(colors: [app.accent.opacity(app.isReady ? 0.26 : 0.06), .clear],
-                               center: .topLeading, startRadius: 4, endRadius: 190)
+                RadialGradient(colors: [app.accent.opacity(0.24), app.accent.opacity(0)],
+                               center: .topLeading, startRadius: 4, endRadius: 200)
+                    .opacity(spec.cardGlow)
+                LinearGradient(colors: [app.accent.opacity(0.30), app.accent.opacity(0.05), app.accent.opacity(0)],
+                               startPoint: .top, endPoint: .bottom)
+                    .opacity(spec.deckGlow)
+                DeckSheen(depth: spec.depth)
+                    .opacity(spec.deckGlow)
             }
+            .frame(width: spec.frame.width, height: spec.frame.height)
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(LinearGradient(colors: [app.accent.opacity(0.45), Palette.line],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+            )
+            .opacity(spec.surface)
+
+            AppIcon(app: app, size: spec.iconSize)
+                .offset(x: spec.iconOrigin.x, y: spec.iconOrigin.y)
+
+            MorphLabel(text: app.name, size: spec.titleSize, color: app.isReady ? Palette.text : Palette.text3)
+                .offset(x: spec.titleOrigin.x, y: spec.titleOrigin.y)
+
+            summary(size: 13, lines: 1, width: widths.list, color: Palette.text3, shown: layout == .list)
+            summary(size: 13, lines: 2, width: widths.cards, color: Palette.text3, shown: layout == .cards)
+            summary(size: 16, lines: 2, width: widths.deck, color: Palette.text2, shown: layout == .deck)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.text3)
+                .frame(width: 9, height: 16)
+                .offset(x: spec.chevronOrigin.x, y: spec.chevronOrigin.y)
+                .modifier(LateFade(progress: layout == .list && app.isReady ? 1 : 0))
+
+            HStack(spacing: 7) {
+                Text(app.isReady ? "Open" : "Coming soon").font(Type_.callout.weight(.semibold))
+                if app.isReady { Image(systemName: "arrow.right").font(.system(size: 13, weight: .bold)) }
+            }
+            .foregroundStyle(app.isReady ? Palette.bg : Palette.text3)
+            .padding(.horizontal, Space.l)
+            .frame(height: 44)
+            .background(app.isReady ? app.accent : Palette.surface3, in: Capsule())
+            .fixedSize()
+            .offset(x: spec.pillOrigin.x, y: spec.pillOrigin.y)
+            .modifier(LateFade(progress: layout == .deck ? 1 : 0))
         }
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(LinearGradient(colors: [app.accent.opacity(app.isReady ? 0.45 : 0.1), Palette.line],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+        .frame(width: spec.frame.width, height: spec.frame.height, alignment: .topLeading)
         .contentShape(shape)
     }
 
-    // MARK: Icons
-
-    private var iconsLayout: some View {
-        let cols = Array(repeating: GridItem(.flexible(), spacing: Space.m), count: 3)
-        return LazyVGrid(columns: cols, spacing: Space.xl) {
-            ForEach(Array(apps.enumerated()), id: \.element) { i, app in
-                Button { open(app) } label: {
-                    VStack(spacing: Space.s) {
-                        AppIcon(app: app, size: 78)
-                            .shadow(color: app.accent.opacity(app.isReady ? 0.32 : 0), radius: 18, y: 8)
-                            .matchedGeometryEffect(id: "icon-\(app.rawValue)", in: ns)
-                        Text(app.name).font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(app.isReady ? Palette.text : Palette.text3)
-                            .lineLimit(1)
-                            .matchedGeometryEffect(id: "name-\(app.rawValue)", in: ns)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(PressScale(amount: 0.9))
-                .disabled(!app.isReady)
-                .contextMenu { menu(app) }
-                .modifier(entrance(i))
-            }
-        }
-        .padding(.horizontal, Space.l)
-        .padding(.top, Space.s)
+    /// Each layout's summary is its own fixed-width text (it never re-wraps); only the one for the current
+    /// layout is visible, and it rides along with the title.
+    private func summary(size: CGFloat, lines: Int, width: CGFloat, color: Color, shown: Bool) -> some View {
+        Text(app.isReady ? app.summary : "Coming in a later update")
+            .font(.system(size: size))
+            .foregroundStyle(color)
+            .lineLimit(lines)
+            .multilineTextAlignment(.leading)
+            .frame(width: max(width, 40), alignment: .topLeading)
+            .fixedSize(horizontal: false, vertical: true)
+            .offset(x: spec.summaryOrigin.x, y: spec.summaryOrigin.y)
+            .modifier(LateFade(progress: shown ? 1 : 0))
+            .allowsHitTesting(false)
     }
 }
 
-// MARK: - Deck (horizontal paging, cards tilt and settle as they scroll)
+/// Press feedback per layout: list rows highlight (instantly on, fading off), everything else scales.
+private struct TileButtonStyle: ButtonStyle {
+    let layout: HomeLayout
+    private var amount: CGFloat {
+        switch layout {
+        case .list: return 0.985
+        case .cards: return 0.96
+        case .icons: return 0.9
+        case .deck: return 0.975
+        }
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        configuration.label
+            .background(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Palette.surface2)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .opacity(layout == .list && pressed ? 1 : 0)
+                    .animation(pressed ? nil : Motion.standard, value: pressed)
+            }
+            .scaleEffect(pressed ? amount : 1)
+            .animation(pressed ? Motion.pressDown : Motion.pressUp, value: pressed)
+    }
+}
 
-private struct DeckLayout: View {
-    let apps: [SakuApp]
-    let ns: Namespace.ID
-    let appeared: Bool
-    let open: (SakuApp) -> Void
-    let menu: (SakuApp) -> AnyView
-    @State private var focused: SakuApp?
-
-    private var current: SakuApp? { focused ?? apps.first }
-
+/// The List layout's grouped panel and hairlines. The tiles sit on it; it dissolves when they lift off.
+private struct ListPanel: View {
+    let count: Int
+    let rowH: CGFloat
+    let inset: CGFloat
     var body: some View {
-        VStack(spacing: Space.l) {
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: Space.m) {
-                    ForEach(Array(apps.enumerated()), id: \.element) { i, app in
-                        card(app)
-                            .containerRelativeFrame(.horizontal) { w, _ in w * 0.8 }
-                            .scrollTransition(.interactive, axis: .horizontal) { v, phase in
-                                v.scaleEffect(1 - abs(phase.value) * 0.08)
-                                    .rotation3DEffect(.degrees(phase.value * -14), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
-                                    .opacity(1 - abs(phase.value) * 0.35)
-                            }
-                            .modifier(Entrance(shown: appeared, delay: Double(i) * 0.06))
-                            .id(app)
-                    }
-                }
-                .scrollTargetLayout()
+        let shape = RoundedRectangle(cornerRadius: Radius.l, style: .continuous)
+        ZStack(alignment: .topLeading) {
+            shape.fill(Palette.surface1)
+            ForEach(1..<max(count, 1), id: \.self) { i in
+                Rectangle().fill(Palette.line)
+                    .frame(height: 1)
+                    .padding(.leading, inset)
+                    .offset(y: CGFloat(i) * rowH)
             }
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: $focused)
-            .contentMargins(.horizontal, 40, for: .scrollContent)
-            .scrollIndicators(.hidden)
-            .frame(height: 440)
-            .sensoryFeedback(.selection, trigger: focused)
-
-            HStack(spacing: 6) {
-                ForEach(apps) { a in
-                    Capsule()
-                        .fill(current == a ? a.accent : Palette.lineStrong)
-                        .frame(width: current == a ? 20 : 6, height: 6)
-                }
-            }
-            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: focused)
-            .frame(maxWidth: .infinity)
+            shape.strokeBorder(Palette.line, lineWidth: 1)
         }
-    }
-
-    private func card(_ app: SakuApp) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 28, style: .continuous)
-        return Button { open(app) } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                AppIcon(app: app, size: 92)
-                    .shadow(color: app.accent.opacity(app.isReady ? 0.4 : 0), radius: 24, y: 10)
-                    .matchedGeometryEffect(id: "icon-\(app.rawValue)", in: ns)
-                Spacer()
-                Text(app.name).font(.system(size: 30, weight: .bold)).foregroundStyle(app.isReady ? Palette.text : Palette.text2)
-                    .matchedGeometryEffect(id: "name-\(app.rawValue)", in: ns)
-                Text(app.summary).font(Type_.body).foregroundStyle(Palette.text2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
-                HStack(spacing: 8) {
-                    Text(app.isReady ? "Open" : "Coming soon")
-                        .font(Type_.callout.weight(.semibold))
-                    if app.isReady { Image(systemName: "arrow.right").font(.system(size: 13, weight: .bold)) }
-                }
-                .foregroundStyle(app.isReady ? Palette.bg : Palette.text3)
-                .padding(.horizontal, Space.l).frame(height: 42)
-                .background(app.isReady ? app.accent : Palette.surface3, in: Capsule())
-                .padding(.top, Space.l)
-            }
-            .padding(Space.xl)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background {
-                ZStack {
-                    Palette.surface1
-                    LinearGradient(colors: [app.accent.opacity(app.isReady ? 0.34 : 0.08), app.accent.opacity(0.02), .clear],
-                                   startPoint: .top, endPoint: .bottom)
-                    Circle().fill(app.accent.opacity(app.isReady ? 0.16 : 0.04))
-                        .frame(width: 280).blur(radius: 40).offset(x: 120, y: -150)
-                }
-            }
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(LinearGradient(colors: [app.accent.opacity(0.5), Palette.line],
-                                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            .contentShape(shape)
-        }
-        .buttonStyle(PressScale(amount: 0.97))
-        .disabled(!app.isReady)
-        .contextMenu { menu(app) }
     }
 }
 
-// MARK: - Pieces
+// MARK: - Animatable pieces
 
-/// An app's own icon, clipped to the house tile shape. Apps not built yet are shown muted.
-struct AppIcon: View {
+/// An app's own icon, clipped to the house tile shape. Size interpolates frame by frame (crisp corners at
+/// every size). Apps not built yet are shown muted.
+struct AppIcon: View, Animatable {
     let app: SakuApp
     var size: CGFloat
+    var animatableData: CGFloat {
+        get { size }
+        set { size = newValue }
+    }
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
         Image("icon-\(app.rawValue)")
@@ -385,92 +705,188 @@ struct AppIcon: View {
     }
 }
 
-/// Four layout buttons in a capsule; the selected one slides under a lit pill.
+/// A one-line label whose point size interpolates (re-rendered sharp each frame, never scaled as a bitmap).
+private struct MorphLabel: View, Animatable {
+    let text: String
+    var size: CGFloat
+    let color: Color
+    var animatableData: CGFloat {
+        get { size }
+        set { size = newValue }
+    }
+    var body: some View {
+        Text(text)
+            .font(.system(size: size, weight: .semibold))
+            .tracking(size > 20 ? -(size - 20) * 0.035 : 0)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize()
+    }
+}
+
+/// Opacity on a late curve of the same spring: leaving, it is gone in the first fifth of the motion;
+/// arriving, it appears only in the last third, once things are nearly in place. One curve does both
+/// because a spring is fast at the start and slow at the end.
+struct LateFade: ViewModifier, Animatable {
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+    func body(content: Content) -> some View {
+        let t = min(max((progress - 0.55) / 0.45, 0), 1)
+        return content.opacity(Double(t * t * (3 - 2 * t)))
+    }
+}
+
+/// A faint highlight across the deck card that slides as the card turns, so the tilt reads as light.
+private struct DeckSheen: View, Animatable {
+    var depth: CGFloat
+    var animatableData: CGFloat {
+        get { depth }
+        set { depth = newValue }
+    }
+    var body: some View {
+        let x = 0.5 - depth * 0.6
+        LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0)],
+                       startPoint: UnitPoint(x: x - 0.35, y: 0), endPoint: UnitPoint(x: x + 0.35, y: 0.6))
+    }
+}
+
+/// Writes the deck position it is drawn with (every animation frame) into a box, without causing updates.
+final class ValueBox {
+    var value: CGFloat = 0
+}
+
+private struct PageProbe: ViewModifier, Animatable {
+    var value: CGFloat
+    let box: ValueBox
+    var animatableData: CGFloat {
+        get { value }
+        set { value = newValue }
+    }
+    func body(content: Content) -> some View {
+        box.value = value
+        return content
+    }
+}
+
+// MARK: - Chrome
+
+/// Four equal segments; one pill slides under them. The selected label colour is the pill itself: the dark
+/// copy of the labels is masked by the same moving pill, so the colour change happens exactly at the
+/// pill's edge, frame by frame.
 private struct LayoutSwitcher: View {
-    @Binding var selection: HomeLayout
-    @Namespace private var pill
+    let selection: HomeLayout
+    let select: (HomeLayout) -> Void
+
+    private var index: CGFloat { CGFloat(HomeLayout.allCases.firstIndex(of: selection) ?? 0) }
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(HomeLayout.allCases) { l in
-                let on = selection == l
-                Button { selection = l } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: l.symbol).font(.system(size: 13, weight: .semibold))
-                        if on {
-                            Text(l.name).font(.system(size: 13, weight: .semibold))
-                                .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                        }
-                    }
-                    .foregroundStyle(on ? Palette.bg : Palette.text2)
-                    .padding(.horizontal, on ? 14 : 12)
-                    .frame(height: 34)
-                    .background {
-                        if on { Capsule().fill(Palette.text).matchedGeometryEffect(id: "pill", in: pill) }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(l.name) layout")
-            }
+        let count = CGFloat(HomeLayout.allCases.count)
+        ZStack {
+            labels(Palette.text2, interactive: true)
+            labels(Palette.bg, interactive: false)
+                .mask(alignment: .leading) { pill(count: count) }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
-        .padding(4)
+        .background(alignment: .leading) { pill(count: count).foregroundStyle(Palette.text) }
+        .padding(3)
         .background(Palette.surface1, in: Capsule())
         .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1))
         .padding(.horizontal, Space.l)
     }
+
+    private func pill(count: CGFloat) -> some View {
+        GeometryReader { g in
+            Capsule()
+                .frame(width: g.size.width / count)
+                .offset(x: g.size.width / count * index)
+        }
+    }
+
+    private func labels(_ color: Color, interactive: Bool) -> some View {
+        HStack(spacing: 0) {
+            ForEach(HomeLayout.allCases) { l in
+                Button { select(l) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: l.symbol).font(.system(size: 12, weight: .semibold))
+                        Text(l.name).font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(color)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .allowsHitTesting(interactive)
+                .accessibilityLabel("\(l.name) layout")
+                .accessibilityAddTraits(l == selection ? .isSelected : [])
+            }
+        }
+    }
 }
 
-/// A slow, faint wash of the first two apps' colours behind the home screen.
-private struct HomeBackdrop: View {
+/// Page indicator that tracks the deck continuously: the active mark stretches and takes the app's colour
+/// in proportion to how close its card is to the front. Tap a mark to go to that card.
+private struct DeckIndicator: View {
     let apps: [SakuApp]
-    @State private var drift = false
+    let page: CGFloat
+    let select: (Int) -> Void
 
     var body: some View {
-        let ready = apps.filter { $0.isReady }
-        let a = ready.first?.accent ?? Palette.info
-        let b = ready.dropFirst().first?.accent ?? a
-        ZStack {
-            Palette.bg
-            Circle().fill(a.opacity(0.10)).frame(width: 420).blur(radius: 90)
-                .offset(x: drift ? -120 : -60, y: drift ? -300 : -340)
-            Circle().fill(b.opacity(0.07)).frame(width: 380).blur(radius: 90)
-                .offset(x: drift ? 150 : 110, y: drift ? 260 : 320)
+        HStack(spacing: 6) {
+            ForEach(Array(apps.enumerated()), id: \.element) { i, a in
+                let w = max(0, 1 - abs(CGFloat(i) - page))
+                Capsule()
+                    .fill(Palette.lineStrong)
+                    .overlay(Capsule().fill(a.accent).opacity(Double(w)))
+                    .frame(width: 6 + 16 * w, height: 6)
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+                    .onTapGesture { select(i) }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Card \(Int(page.rounded()) + 1) of \(apps.count)")
+        .accessibilityAdjustableAction { dir in
+            let i = Int(page.rounded())
+            switch dir {
+            case .increment: select(min(i + 1, apps.count - 1))
+            case .decrement: select(max(i - 1, 0))
+            default: break
+            }
+        }
+    }
+}
+
+/// A still, faint wash of colour behind the home screen (no idle animation). In the deck it is the front
+/// card's colour, cross-fading as you swipe.
+private struct HomeBackdrop: View {
+    let apps: [SakuApp]
+    let page: CGFloat
+    let deck: Bool
+
+    var body: some View {
+        let second = apps.dropFirst().first?.accent ?? Palette.info
+        GeometryReader { g in
+            ZStack {
+                Palette.bg
+                ForEach(Array(apps.enumerated()), id: \.element) { i, a in
+                    let w: Double = deck ? Double(max(0, 1 - abs(CGFloat(i) - page))) : (i == 0 ? 1 : 0)
+                    RadialGradient(colors: [a.accent.opacity(0.15), a.accent.opacity(0)],
+                                   center: UnitPoint(x: 0.3, y: 0), startRadius: 0, endRadius: g.size.width * 1.05)
+                        .opacity(w)
+                }
+                RadialGradient(colors: [second.opacity(0.06), second.opacity(0)],
+                               center: UnitPoint(x: 1, y: 1), startRadius: 0, endRadius: g.size.width)
+                    .opacity(deck ? 0 : 1)
+            }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 1.2), value: apps)
-        .onAppear {
-            guard !Demo.isOn else { return }
-            withAnimation(.easeInOut(duration: 9).repeatForever(autoreverses: true)) { drift = true }
-        }
-    }
-}
-
-struct Entrance: ViewModifier {
-    let shown: Bool
-    let delay: Double
-    func body(content: Content) -> some View {
-        content
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 16)
-            .animation(.spring(response: 0.55, dampingFraction: 0.85).delay(delay), value: shown)
-    }
-}
-
-struct PressScale: ButtonStyle {
-    var amount: CGFloat = 0.96
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? amount : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
-    }
-}
-
-struct RowPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed ? Palette.surface2 : Color.clear)
-            .animation(Motion.quick, value: configuration.isPressed)
+        .allowsHitTesting(false)
     }
 }
 
@@ -489,7 +905,7 @@ struct HomeSettingsSheet: View {
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible(), spacing: Space.m)], spacing: Space.m) {
                         ForEach(HomeLayout.allCases) { l in
                             Button {
-                                withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { layoutRaw = l.rawValue }
+                                withAnimation(Motion.home) { layoutRaw = l.rawValue }
                             } label: { layoutTile(l) }
                             .buttonStyle(PressScale())
                         }
@@ -515,7 +931,7 @@ struct HomeSettingsSheet: View {
 
                 Section {
                     Button("Reset to the original order") {
-                        withAnimation { order = SakuApp.allCases; orderRaw = "" }
+                        withAnimation(Motion.home) { order = SakuApp.allCases; orderRaw = "" }
                     }
                     .foregroundStyle(Palette.text2)
                     .listRowBackground(Palette.surface1)
@@ -530,6 +946,7 @@ struct HomeSettingsSheet: View {
         }
         .presentationDragIndicator(.visible)
         .presentationBackground(Palette.bg)
+        .presentationCornerRadius(28)
         .onAppear { order = HomeOrder.apps(orderRaw) }
         .sensoryFeedback(.selection, trigger: layoutRaw)
     }
@@ -544,6 +961,7 @@ struct HomeSettingsSheet: View {
                 Spacer()
                 Image(systemName: on ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(on ? Palette.text : Palette.text3)
+                    .contentTransition(.symbolEffect(.replace))
             }
             Text(l.blurb).font(Type_.caption).foregroundStyle(Palette.text3)
                 .multilineTextAlignment(.leading)

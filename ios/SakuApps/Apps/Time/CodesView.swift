@@ -8,6 +8,11 @@ struct CodesView: View {
     @State private var busy = false
     @State private var failed: String?
 
+    init(store: TimeStore) {
+        self.store = store
+        _draft = State(initialValue: store.codes?.codes)     // loaded before: show at once, refresh below
+    }
+
     private static let ukgFields: [(String, String)] = [
         ("activity", "Activity"), ("job", "Job"), ("time_code", "Time code"),
         ("hour_type", "Hour type"), ("start", "Start time")]
@@ -53,8 +58,11 @@ struct CodesView: View {
 
     private func load() async {
         failed = nil
+        let shown = draft
         await store.loadCodes()
-        if let c = store.codes?.codes { draft = c } else { failed = "Couldn't load the charge codes." }
+        if let c = store.codes?.codes {
+            if draft == shown { draft = c }          // don't overwrite edits made while it refreshed
+        } else if draft == nil { failed = "Couldn't load the charge codes." }
     }
 
     private func section(_ title: String, fields: [(String, String)], site: WritableKeyPath<Codes, [String: String]>,

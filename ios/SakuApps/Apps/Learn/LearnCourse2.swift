@@ -47,6 +47,24 @@ struct LDashCourseDetail: Decodable {
     }
 }
 
+extension LearnStore {
+    /// The course page's header fields before its own reply lands: the kept course reply, else the course's
+    /// entry in the kept dashboard. Nil in demo mode.
+    func keptCourseDetail(_ id: Int) -> LDashCourseDetail? {
+        if let c: LDashCourseDetail = kept("api/courses/\(id)") { return c }
+        guard !Demo.isOn, let data = api.peekData(LearnStore.dashboardPath),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["courses"] as? [[String: Any]] else { return nil }
+        for c in list {
+            let cid = (c["id"] as? NSNumber)?.intValue
+            if cid == id, let d = try? JSONSerialization.data(withJSONObject: c) {
+                return try? JSONDecoder().decode(LDashCourseDetail.self, from: d)
+            }
+        }
+        return nil
+    }
+}
+
 // MARK: - Course
 
 struct LDashCourseScreen: View {
@@ -87,6 +105,13 @@ struct LDashCourseScreen: View {
         _tab = AppStorage(wrappedValue: highlightAnnouncement != nil ? "Announcements" : "Overview", "learn.course.\(courseId).tab")
         _whatIf = AppStorage(wrappedValue: false, "learn.course.\(courseId).whatIf")
         _expandedRaw = AppStorage(wrappedValue: "[]", "learn.modules.\(courseId)")
+        // Last kept replies (or the dashboard's copy of the course): the page draws at once, then refreshes in place.
+        _course = State(initialValue: store.keptCourseDetail(courseId))
+        _assignments = State(initialValue: store.kept("api/courses/\(courseId)/assignments", as: [LAssignment].self))
+        _modules = State(initialValue: store.kept("api/courses/\(courseId)/modules", as: [LModule].self))
+        _grades = State(initialValue: store.kept("api/courses/\(courseId)/grades", as: LCourseGrades.self))
+        _announcements = State(initialValue: store.kept("api/announcements?course_id=\(courseId)", as: [LAnnouncement].self))
+        _discussions = State(initialValue: store.kept("api/courses/\(courseId)/discussions", as: [LDiscussion].self))
     }
 
     private var tabBinding: Binding<String> {
@@ -640,11 +665,30 @@ struct LDashCalendarScreen: View {
     init(store: LearnStore, openAssignment: @escaping (Int) -> Void) {
         _store = ObservedObject(wrappedValue: store)
         self.openAssignment = openAssignment
-        let cal = LTime.calendar
-        _month = State(initialValue: cal.date(from: cal.dateComponents([.year, .month], from: LTime.now)) ?? LTime.now)
+        let m = Self.currentMonth
+        _month = State(initialValue: m)
+        _data = State(initialValue: store.kept(Self.path(for: m), as: LCalendar.self))   // last kept: draw at once
     }
 
     private var cal: Calendar { LTime.calendar }
+
+    /// The first day of this month (the month the screen opens on).
+    static var currentMonth: Date {
+        let cal = LTime.calendar
+        return cal.date(from: cal.dateComponents([.year, .month], from: LTime.now)) ?? LTime.now
+    }
+
+    /// The window loaded for a month: the month before through the month after.
+    static func window(for month: Date) -> (Date, Date) {
+        let cal = LTime.calendar
+        let start = cal.date(byAdding: .month, value: -1, to: month) ?? month
+        let end = (cal.date(byAdding: .month, value: 2, to: month) ?? month).addingTimeInterval(-1)
+        return (start, end)
+    }
+    static func path(for month: Date) -> String {
+        let w = window(for: month)
+        return LearnStore.calendarPath(start: w.0, end: w.1)
+    }
 
     private enum Entry: Identifiable {
         case assignment(LAssignment), event(LCalendar.Event)
@@ -684,8 +728,9 @@ struct LDashCalendarScreen: View {
     }
 
     private func load() async {
-        let start = cal.date(byAdding: .month, value: -1, to: month) ?? month
-        let end = (cal.date(byAdding: .month, value: 2, to: month) ?? month).addingTimeInterval(-1)
+        let w = Self.window(for: month)
+        let start = w.0, end = w.1
+        if let k = store.kept(Self.path(for: month), as: LCalendar.self) { data = k }   // switched month: kept copy first
         loading = true
         defer { loading = false }
         do {

@@ -23,16 +23,49 @@ final class BooksStore: ObservableObject {
     @Published var onPhone: [String: Int] = [:]           // cacheName -> bytes, for "downloaded" marks
 
     private static let pinKey = "books.pin"
+    static let libraryPath = "api/library?page=1&pageSize=100"
+    static let tasksPath = "api/download/status"
+    private let flight = SingleFlight()
+    private var lastRefresh: Date?
+
+    // Where the person was, kept while SakuApps runs (the store outlives the screen).
+    var savedTab: BooksTab = .library
+    var savedLibPath: [Int] = []
+    var findQuery = ""
+    var findOutcome: SearchOutcome?
 
     init() {
         api.reauth = { [weak self] in try await self?.reauthenticate() }
         refreshOnPhone()
+        // Last time's library and downloads, drawn at once; refreshed quietly once open.
+        if let lib: BLibrary = api.peek(Self.libraryPath) {
+            library = lib.series
+            if let rows: [String: BProgressBrief] = api.peek(progressPath(lib.series.map(\.id))) { applyProgress(rows) }
+            else { applyProgress([:]) }
+        }
+        if let status: [String: [String: BTask]] = api.peek(Self.tasksPath) { tasks = Self.taskRows(status) }
+        if library != nil, Keychain.get(Self.pinKey) != nil { gate = .open }
     }
 
     // MARK: sign-in
 
+    /// The screen opened (first time, or back from another app). Open already: refresh quietly.
+    func enter() async {
+        if gate == .open {
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { return }
+            await refreshOpen()
+        } else {
+            await start()
+        }
+    }
+
     func start() async {
-        gate = .checking
+        await flight.run { [weak self] in await self?.startNow() }
+    }
+
+    private func startNow() async {
+        let optimistic = gate == .open                // showing saved data: keep it up while checking
+        if !optimistic { gate = .checking }
         do {
             struct S: Decodable { let unlocked: Bool; let pin_set: Bool }
             let s: S = try await api.get("api/auth/status")
@@ -42,12 +75,18 @@ final class BooksStore: ObservableObject {
             gate = .enterPin
         } catch is CancellationError {
         } catch {
+            if optimistic { toaster.show("Offline. Showing saved data.", tone: .warn); return }
             gate = .unreachable(error.localizedDescription)
         }
     }
 
     private func opened() async {
-        withAnimation(Motion.standard) { gate = .open }
+        if gate != .open { withAnimation(Motion.standard) { gate = .open } }
+        await refreshOpen()
+    }
+
+    private func refreshOpen() async {
+        lastRefresh = Date()
         await flushPending()
         await loadLibrary()
         await refreshTasks()
@@ -90,24 +129,33 @@ final class BooksStore: ObservableObject {
     }
 
     /// Kavita's first answer after a quiet spell can stall (stale keep-alive); one quick retry hides that.
-    private func getRetrying<T: Decodable>(_ path: String, timeout: TimeInterval = 45) async throws -> T {
-        do { return try api.decodeJSON(try await api.raw("GET", path, timeout: timeout).0) }
+    /// `remember`: keep the reply so the next open draws it at once (main-screen data only).
+    private func getRetrying<T: Decodable>(_ path: String, timeout: TimeInterval = 45, remember: Bool = false) async throws -> T {
+        let data: Data
+        do { data = try await api.raw("GET", path, timeout: timeout).0 }
         catch let e as APIError {
             switch e {
             case .offline, .server(500, _), .server(502, _): break
             default: throw e
             }
             try await Task.sleep(nanoseconds: 800_000_000)
-            return try api.decodeJSON(try await api.raw("GET", path, timeout: timeout).0)
+            let again = try await api.raw("GET", path, timeout: timeout).0
+            let v: T = try api.decodeJSON(again)
+            if remember { api.remember(path, data: again) }
+            return v
         }
+        let v: T = try api.decodeJSON(data)
+        if remember { api.remember(path, data: data) }
+        return v
     }
 
     // MARK: library
 
     func loadLibrary() async {
         do {
-            let lib: BLibrary = try await getRetrying("api/library?page=1&pageSize=100")
-            withAnimation(Motion.standard) { library = lib.series; libraryError = nil }
+            let lib: BLibrary = try await getRetrying(Self.libraryPath, remember: true)
+            if lib.series != library { withAnimation(Motion.standard) { library = lib.series } }
+            libraryError = nil
             await loadProgress()
         } catch is CancellationError {
         } catch {
@@ -117,17 +165,26 @@ final class BooksStore: ObservableObject {
 
     func loadProgress() async {
         guard let ids = library?.map(\.id), !ids.isEmpty else { return }
-        let joined = ids.map(String.init).joined(separator: ",")
-        guard let rows: [String: BProgressBrief] = try? await api.get("api/progress?seriesIds=\(joined)") else { return }
+        guard let rows: [String: BProgressBrief] = try? await api.getCached(progressPath(ids)) else { return }
+        applyProgress(rows)
+    }
+
+    private func progressPath(_ ids: [Int]) -> String {
+        "api/progress?seriesIds=" + ids.map(String.init).joined(separator: ",")
+    }
+
+    private func applyProgress(_ rows: [String: BProgressBrief]) {
         var p: [Int: Double] = [:]
         for s in library ?? [] where (s.pages ?? 0) > 0 && (s.pagesRead ?? 0) > 0 {
             p[s.id] = min(1, Double(s.pagesRead ?? 0) / Double(s.pages ?? 1))
         }
         for r in rows.values { p[r.seriesId] = r.finished ? 1 : r.progression }
-        progress = p
+        if p != progress { progress = p }
     }
 
-    func detail(_ id: Int) async throws -> BDetail { try await getRetrying("api/library/\(id)") }
+    func detail(_ id: Int) async throws -> BDetail { try await getRetrying("api/library/\(id)", remember: true) }
+    /// The book page as last seen (instant reopen); nil when never opened.
+    func cachedDetail(_ id: Int) -> BDetail? { api.peek("api/library/\(id)") }
     func extra(_ id: Int) async -> BExtra? { try? await api.get("api/library/\(id)/extra") }
 
     // MARK: find + download (Shelfmark)
@@ -170,16 +227,21 @@ final class BooksStore: ObservableObject {
 
     func refreshTasks() async {
         do {
-            let status: [String: [String: BTask]] = try await api.get("api/download/status")
-            var rows: [BTaskRow] = []
-            for (bucket, items) in status { for t in items.values { rows.append(BTaskRow(task: t, bucket: bucket)) } }
-            rows.sort { ($0.task.added_time ?? 0) > ($1.task.added_time ?? 0) }
+            let status: [String: [String: BTask]] = try await api.getCached(Self.tasksPath)
+            let rows = Self.taskRows(status)
             if rows != tasks { withAnimation(Motion.standard) { tasks = rows } }
             tasksError = nil
         } catch is CancellationError {
         } catch {
             tasksError = error.localizedDescription
         }
+    }
+
+    private static func taskRows(_ status: [String: [String: BTask]]) -> [BTaskRow] {
+        var rows: [BTaskRow] = []
+        for (bucket, items) in status { for t in items.values { rows.append(BTaskRow(task: t, bucket: bucket)) } }
+        rows.sort { ($0.task.added_time ?? 0) > ($1.task.added_time ?? 0) }
+        return rows
     }
 
     func cancel(_ t: BTask) async {
@@ -403,29 +465,42 @@ final class BooksImages {
 
     init(api: APIClient) { self.api = api; cache.countLimit = 200 }
 
-    func cached(_ path: String) -> UIImage? { cache.object(forKey: path as NSString) }
+    /// Covers also go through the shared image pipeline (kept on disk), so they're there on the first frame
+    /// after switching apps or relaunching.
+    static func key(_ path: String) -> String { "books:" + path }
+
+    func cached(_ path: String) -> UIImage? {
+        if let i = cache.object(forKey: path as NSString) { return i }
+        if let i = ImagePipeline.shared.cached(Self.key(path)) { cache.setObject(i, forKey: path as NSString); return i }
+        return nil
+    }
 
     func load(_ path: String) async -> UIImage? {
         if let i = cached(path) { return i }
         if let t = inflight[path] { return await t.value }
         let t = Task<UIImage?, Never> { [weak self] in
             guard let self else { return nil }
-            await self.acquire()
-            defer { self.release() }
-            for attempt in 0..<2 {
-                if let r = try? await self.api.raw("GET", path, retry: true, timeout: 40), let img = UIImage(data: r.0) {
-                    let ready = await img.byPreparingForDisplay() ?? img
-                    self.cache.setObject(ready, forKey: path as NSString)
-                    return ready
-                }
-                try? await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_000_000_000)
+            let img = await ImagePipeline.shared.image(key: Self.key(path), disk: true) { [weak self] in
+                await self?.fetch(path)
             }
-            return nil
+            if let img { self.cache.setObject(img, forKey: path as NSString) }
+            return img
         }
         inflight[path] = t
         let img = await t.value
         inflight[path] = nil
         return img
+    }
+
+    /// The bytes of one cover, at most 4 at a time, one retry.
+    private func fetch(_ path: String) async -> Data? {
+        await acquire()
+        defer { release() }
+        for attempt in 0..<2 {
+            if let r = try? await api.raw("GET", path, retry: true, timeout: 40), UIImage(data: r.0) != nil { return r.0 }
+            try? await Task.sleep(nanoseconds: UInt64(attempt + 1) * 1_000_000_000)
+        }
+        return nil
     }
 
     private func acquire() async {
@@ -434,5 +509,17 @@ final class BooksImages {
     }
     private func release() {
         if waiters.isEmpty { running -= 1 } else { waiters.removeFirst().resume() }
+    }
+}
+
+extension BooksStore: WarmableStore {
+    /// Silent: the session cookie or the PIN saved in the Keychain, never the PIN screen.
+    func warm() async {
+        if gate == .open {
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { return }
+            await refreshOpen()
+        } else {
+            await start()
+        }
     }
 }

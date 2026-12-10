@@ -5,7 +5,7 @@ import SwiftUI
 
 struct LaunchRoot: View {
     let goHome: () -> Void
-    @StateObject private var store = LaunchStore()
+    @StateObject private var store = AppStores.shared.launch
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -24,7 +24,7 @@ struct LaunchRoot: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .modifier(ToastHost(toaster: store.toaster))
-        .task { await store.start() }
+        .task { await store.enter() }
         .onChange(of: phase) { _, p in
             guard p == .active else { return }
             if store.gate.needsRetry { Task { await store.start() } }
@@ -631,12 +631,21 @@ struct LaunchSettings: View {
     @State private var savingModel = false
     @Environment(\.openURL) private var openURL
 
+    init(store: LaunchStore) {
+        self.store = store
+        // Seen before in this run: show the lists at once, the reload below replaces them in place.
+        _devices = State(initialValue: ScreenMemo.get("launch.settings.devices"))
+        _audit = State(initialValue: ScreenMemo.get("launch.settings.audit"))
+        _passkeys = State(initialValue: ScreenMemo.get("launch.settings.passkeys"))
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
                     modelCard
                     NotifyCard(store: store)
+                    WidgetCard(store: store)
                     pinCard.id("security")
                     passkeysCard
                     devicesCard
@@ -692,6 +701,9 @@ struct LaunchSettings: View {
         devices = await d
         audit = await a
         passkeys = await p
+        if devices?.isEmpty == false { ScreenMemo.set("launch.settings.devices", devices) }   // [] can mean "failed"
+        if audit?.isEmpty == false { ScreenMemo.set("launch.settings.audit", audit) }
+        if passkeys != nil { ScreenMemo.set("launch.settings.passkeys", passkeys) }
     }
 
     private var modelCard: some View {
@@ -827,6 +839,7 @@ struct LaunchSettings: View {
         case "unlock.pin.fail": return "Wrong PIN tried"
         case "settings.model": return "Dispatch model changed"
         case "notify.setup": return "Notifications set up"
+        case "widget.token": return "Home Screen widget linked"
         default: return a
         }
     }
@@ -962,5 +975,78 @@ struct NotifyCard: View {
             .buttonStyle(PressScale())
             .accessibilityLabel("Copy \(label)")
         }
+    }
+}
+
+
+/// Settings > Home Screen widget: whether the SakuLaunch widget is linked, and how to add it.
+/// The widget only ever holds the read-only widget token (counts, names, login state; it can't start or stop
+/// anything). When this install has no shared App Group the token is copied and pasted into Edit Widget instead.
+struct WidgetCard: View {
+    @ObservedObject var store: LaunchStore
+    @State private var busy = false
+
+    var body: some View {
+        Card {
+            HStack {
+                SectionLabel(text: "Home Screen widget")
+                Spacer()
+                switch store.widget {
+                case .linked: Pill(text: "Linked", tone: .ok)
+                case .needsPaste: Pill(text: "Needs token", tone: .warn)
+                case .notLinked: Pill(text: "Not linked")
+                }
+            }
+            Text(summary)
+                .font(Type_.caption).foregroundStyle(Palette.text3).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                        Text("\(i + 1)").font(Type_.caption.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(Palette.text2).frame(width: 14, alignment: .leading)
+                        Text(step).font(Type_.caption).foregroundStyle(Palette.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            HStack(spacing: Space.s) {
+                if store.widget == .needsPaste {
+                    Button("Copy widget token") { store.copyWidgetToken() }
+                        .buttonStyle(SecondaryButtonStyle())
+                }
+                if store.linked {
+                    Button(busy ? "Linking..." : (store.widget == .notLinked ? "Link widget" : "Link again")) {
+                        busy = true
+                        Task { await store.linkWidget(force: true); busy = false }
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .disabled(busy)
+                }
+            }
+        }
+        .onAppear { store.refreshWidgetState() }
+    }
+
+    private var summary: String {
+        switch store.widget {
+        case .linked:
+            return "Shows running Claude sessions, the login state and the last start. It uses a read-only token: it can never start, stop or open a session."
+        case .needsPaste:
+            return "This install has no shared storage for the widget (it depends on how SakuApps was signed), so the widget needs its token pasted once."
+        case .notLinked:
+            return store.linked
+                ? "Links by itself after a Face ID unlock. Tap Link widget if it hasn't."
+                : "Link this iPhone first: the widget links after a Face ID unlock, never with the PIN."
+        }
+    }
+
+    private var steps: [String] {
+        var out = ["On the Home Screen, touch and hold, tap Edit, then Add Widget.",
+                   "Search SakuApps and pick a size: small, medium, or a Lock Screen one."]
+        if store.widget == .needsPaste {
+            out.append("Touch and hold the widget, tap Edit Widget, and paste the token into Widget token.")
+        }
+        out.append("Tap the widget to open SakuLaunch. It refreshes about every 15 minutes and whenever SakuLaunch is open.")
+        return out
     }
 }

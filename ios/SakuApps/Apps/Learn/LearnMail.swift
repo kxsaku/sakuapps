@@ -97,8 +97,8 @@ struct LMailUpload: Decodable, Identifiable, Hashable {
 // MARK: - Store calls
 
 extension LearnStore {
-    func mailList(_ scope: String) async throws -> [LMailConvo] { try await fetch("api/inbox?scope=\(scope)", timeout: 60) }
-    func mailDrafts() async throws -> [LMailDraft] { try await fetch("api/drafts") }
+    func mailList(_ scope: String) async throws -> [LMailConvo] { try await fetchKept("api/inbox?scope=\(scope)", timeout: 60) }
+    func mailDrafts() async throws -> [LMailDraft] { try await fetchKept("api/drafts") }
     func mailDeleteDraft(_ id: Int) async throws { try await api.raw("DELETE", "api/drafts/\(id)") }
 
     /// POST /api/drafts (insert when id is nil, update otherwise). Returns the draft id.
@@ -112,7 +112,7 @@ extension LearnStore {
     }
 
     /// Note: Canvas marks a conversation read when it is opened (GET), like the web app.
-    func mailThread(_ id: Int) async throws -> LMailThread { try await fetch("api/inbox/\(id)", timeout: 40) }
+    func mailThread(_ id: Int) async throws -> LMailThread { try await fetchKept("api/inbox/\(id)", timeout: 40) }
 
     func mailMarkRead(_ id: Int) async {
         _ = try? await api.raw("PUT", "api/inbox/\(id)/mark-read")
@@ -465,6 +465,21 @@ struct LMailInboxScreen: View {
     @State private var draftCount = 0
     @State private var compose: LMailComposeRequest?
 
+    init(store: LearnStore) {
+        _store = ObservedObject(wrappedValue: store)
+        // Last kept lists: every scope draws at once and refreshes in place.
+        var kept: [String: [LMailConvo]] = [:]
+        for sc in ["inbox", "sent", "archived"] {
+            if let l = store.kept("api/inbox?scope=\(sc)", as: [LMailConvo].self) { kept[sc] = l }
+        }
+        _lists = State(initialValue: kept)
+        if let d = store.kept("api/drafts", as: [LMailDraft].self) {
+            _drafts = State(initialValue: d)
+            _draftsLoaded = State(initialValue: true)
+            _draftCount = State(initialValue: d.count)
+        }
+    }
+
     private var scopes: [LMailSegmented.Item] {
         [LMailSegmented.Item(id: "inbox", label: "Inbox"),
          LMailSegmented.Item(id: "drafts", label: "Drafts", count: draftCount),
@@ -700,6 +715,13 @@ struct LMailConversationScreen: View {
     @State private var markedRead = false
     @FocusState private var replyFocused: Bool
     @Environment(\.appAccent) private var accent
+
+    init(store: LearnStore, id: Int, title: String) {
+        _store = ObservedObject(wrappedValue: store)
+        self.id = id
+        self.title = title
+        _t = State(initialValue: store.kept("api/inbox/\(id)", as: LMailThread.self))   // last kept: draw at once
+    }
 
     var body: some View {
         ScrollViewReader { proxy in

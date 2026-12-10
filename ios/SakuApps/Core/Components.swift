@@ -38,8 +38,9 @@ struct PrimaryButtonStyle: ButtonStyle {
             .foregroundStyle(enabled ? Palette.bg : Palette.text3)
             .frame(maxWidth: .infinity, minHeight: 50)
             .background(enabled ? fill : Palette.surface3, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
-            .opacity(configuration.isPressed ? 0.82 : 1)
-            .animation(Motion.quick, value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.86 : 1)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .animation(configuration.isPressed ? Motion.pressDown : Motion.pressUp, value: configuration.isPressed)
     }
 }
 
@@ -53,8 +54,41 @@ struct SecondaryButtonStyle: ButtonStyle {
             .padding(.horizontal, compact ? Space.m : Space.l)
             .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? 36 : 50)
             .background(Palette.surface3, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .animation(Motion.quick, value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.78 : 1)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+            .animation(configuration.isPressed ? Motion.pressDown : Motion.pressUp, value: configuration.isPressed)
+    }
+}
+
+/// Scale-down press for tiles and cards. Goes in fast and comes back with a little spring, like UIKit cells.
+struct PressScale: ButtonStyle {
+    var amount: CGFloat = 0.96
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? amount : 1)
+            .animation(configuration.isPressed ? Motion.pressDown : Motion.pressUp, value: configuration.isPressed)
+    }
+}
+
+/// Row highlight: on instantly when touched (no lag under the finger), fades out on release.
+struct RowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Palette.surface2 : Color.clear)
+            .animation(configuration.isPressed ? nil : Motion.standard, value: configuration.isPressed)
+    }
+}
+
+/// Kept for source compatibility. One view settling in: fade and a short rise, no per-row stagger by default.
+struct Entrance: ViewModifier {
+    let shown: Bool
+    var delay: Double = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 10)
+            .animation(Motion.motion(Motion.reveal, reduced: reduceMotion).delay(delay), value: shown)
     }
 }
 
@@ -70,8 +104,9 @@ struct IconButton: View {
                 .foregroundStyle(Palette.text)
                 .frame(width: 44, height: 44)
                 .background(Palette.surface2, in: Circle())
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale(amount: 0.92))
         .accessibilityLabel(label)
     }
 }
@@ -155,6 +190,21 @@ final class Toaster: ObservableObject {
 
 struct ToastHost: ViewModifier {
     @ObservedObject var toaster: Toaster
+    @State private var drag: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var transition: AnyTransition {
+        if reduceMotion { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(y: -16)).combined(with: .scale(scale: 0.94, anchor: .top)),
+            removal: .opacity.combined(with: .offset(y: -10)).combined(with: .scale(scale: 0.97, anchor: .top)))
+    }
+
+    private func dismiss() {
+        withAnimation(Motion.standard) { toaster.current = nil }
+        drag = 0
+    }
+
     func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
             if let t = toaster.current {
@@ -164,7 +214,7 @@ struct ToastHost: ViewModifier {
                         .fixedSize(horizontal: false, vertical: true)
                     if let title = t.actionTitle, let act = t.action {
                         Button {
-                            withAnimation(Motion.standard) { toaster.current = nil }
+                            dismiss()
                             act()
                         } label: {
                             Text(title).font(Type_.callout.weight(.semibold)).foregroundStyle(Palette.info)
@@ -178,9 +228,27 @@ struct ToastHost: ViewModifier {
                 .overlay(Capsule().strokeBorder(Palette.lineStrong, lineWidth: 1))
                 .padding(.horizontal, Space.l)
                 .padding(.top, Space.s)
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .onTapGesture { withAnimation(Motion.standard) { toaster.current = nil } }
+                // Follows the finger up (to dismiss); resists going down.
+                .offset(y: drag < 0 ? drag : drag * 0.2)
+                .gesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { drag = $0.translation.height }
+                        .onEnded { v in
+                            if v.translation.height < -18 || v.predictedEndTranslation.height < -60 { dismiss() }
+                            else { withAnimation(Motion.pressUp) { drag = 0 } }
+                        }
+                )
+                .onTapGesture { dismiss() }
+                .transition(transition)
                 .id(t.id)
+            }
+        }
+        .sensoryFeedback(trigger: toaster.current?.id) { (_, new) -> SensoryFeedback? in
+            guard new != nil, let tone = toaster.current?.tone else { return nil }
+            switch tone {
+            case .bad: return SensoryFeedback.error
+            case .warn: return SensoryFeedback.warning
+            default: return nil
             }
         }
     }
@@ -188,13 +256,20 @@ struct ToastHost: ViewModifier {
 
 // MARK: - Loading / empty
 
+/// Reserved space for content that is loading. The spinner only appears if the load takes longer than
+/// 0.4 s, so fast (warm) loads never flash a spinner.
 struct LoadingBlock: View {
     var height: CGFloat = 120
+    @State private var slow = false
     var body: some View {
         RoundedRectangle(cornerRadius: Radius.l, style: .continuous)
             .fill(Palette.surface1)
             .frame(height: height)
-            .overlay(ProgressView().tint(Palette.text3))
+            .overlay(ProgressView().tint(Palette.text3).opacity(slow ? 1 : 0))
+            .task {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                withAnimation(Motion.standard) { slow = true }
+            }
     }
 }
 

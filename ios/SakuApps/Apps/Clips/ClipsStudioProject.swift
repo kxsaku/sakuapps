@@ -52,6 +52,14 @@ struct ClipsStudioProjectView: View {
                 .disabled(p == nil)
             }
         }
+        .onAppear {
+            // This session's last copy of the project (memory only: its steps seed edit fields once, so an old
+            // disk copy could seed stale text) and the Studio home first; load() refreshes it in place.
+            if p == nil, let k = ScreenMemo.get("clips.api/studio/\(pid)", as: CStudioProject.self) {
+                p = k; busyText = k.busy; progress = k.progress ?? 0
+            }
+            if home == nil { home = store.known("api/studio") }
+        }
         .task { await load(); await poll() }
         .refreshable { await load() }
         .onDisappear { store.stopAudio() }
@@ -84,6 +92,7 @@ struct ClipsStudioProjectView: View {
 
     private func apply(_ fresh: CStudioProject?) {
         guard let fresh else { return }
+        ScreenMemo.set("clips.api/studio/\(pid)", fresh)     // reopening shows the latest, not the last GET
         withAnimation(Motion.standard) { p = fresh }
         busyText = fresh.busy; progress = fresh.progress ?? 0
         stamp = nil

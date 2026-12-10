@@ -19,9 +19,9 @@ extension MusicStore {
     // MARK: library (Plex)
 
     func refreshLibraryStats() async {
-        if let s: MLibraryStats = try? await api.get("api/plex/library") { libStats = s }
+        if let s: MLibraryStats = try? await api.getCached(Snap.libStats) { libStats = s }
     }
-    func libraryRecent() async throws -> [MPlexAlbum] { try await api.get("api/plex/library/recent?limit=25") }
+    func libraryRecent() async throws -> [MPlexAlbum] { try await api.getCached(Snap.libRecent) }
     func libraryTracks(page: Int) async throws -> MTrackPage { try await api.get("api/plex/library/tracks?page=\(page)") }
     func libraryAlbums(page: Int) async throws -> MAlbumPage { try await api.get("api/plex/library/albums?page=\(page)") }
     func libraryArtists(page: Int) async throws -> MArtistListPage { try await api.get("api/plex/library/artists?page=\(page)") }
@@ -32,7 +32,7 @@ extension MusicStore {
 
     func loadPlaylists() async {
         do {
-            let p: [MPlaylist] = try await api.get("api/plex/playlists")
+            let p: [MPlaylist] = try await api.getCached(Snap.playlists)
             playlists = p
         } catch is CancellationError {
         } catch { if playlists.isEmpty { report(error) } }
@@ -158,7 +158,7 @@ extension MusicStore {
     // MARK: live trackers
 
     func loadTrackers() async {
-        if let t: [MTracker] = try? await api.get("api/trackers") { trackers = t }
+        if let t: [MTracker] = try? await api.getCached(Snap.trackers) { trackers = t }
         trackersLoaded = true
     }
     func tracker(_ id: Int) async throws -> MTracker { try await api.get("api/trackers/\(id)") }

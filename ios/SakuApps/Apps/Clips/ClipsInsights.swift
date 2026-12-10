@@ -181,7 +181,9 @@ struct InsightViews: View {
                 }
             } else if error == nil { LoadingBlock(height: 260) }
         }
+        .onAppear { if d == nil { d = store.known(ClipsStore.viewsPath(range)) } }
         .task(id: range) {
+            if let k: CViews = store.known(ClipsStore.viewsPath(range)) { d = k }
             do { let v = try await store.views(range); withAnimation(Motion.standard) { d = v }; error = nil }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
@@ -251,7 +253,9 @@ struct InsightPosted: View {
             if let error { Banner(tone: .bad, text: error) }
             if let d { content(d) } else if error == nil { LoadingBlock(height: 260) }
         }
+        .onAppear { if d == nil { d = store.known(ClipsStore.postedPath(range)) } }
         .task(id: range) {
+            if let k: CPosted = store.known(ClipsStore.postedPath(range)) { d = k }
             do { let v = try await store.posted(range); withAnimation(Motion.standard) { d = v }; error = nil }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
@@ -397,6 +401,7 @@ struct InsightEarnings: View {
                 }
             } else if error == nil { LoadingBlock(height: 200) }
         }
+        .onAppear { if d == nil { d = store.known("api/insights/earnings") } }
         .task {
             do { let v = try await store.earnings(); withAnimation(Motion.standard) { d = v } }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
@@ -466,6 +471,7 @@ struct InsightSources: View {
                 }
             } else if error == nil { LoadingBlock(height: 200) }
         }
+        .onAppear { if items == nil { items = store.knownPipeline("sources") } }
         .task {
             do { let v = try await store.pipeline("sources"); withAnimation(Motion.standard) { items = v } }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
@@ -501,6 +507,7 @@ struct InsightRendering: View {
                 }
             } else if error == nil { LoadingBlock(height: 160) }
         }
+        .onAppear { if items == nil { items = store.knownPipeline("rendering") } }
         .task {
             do { let v = try await store.pipeline("rendering"); withAnimation(Motion.standard) { items = v } }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
@@ -533,6 +540,7 @@ struct InsightScheduled: View {
                 }
             } else if error == nil { LoadingBlock(height: 160) }
         }
+        .onAppear { if items == nil { items = store.knownPipeline("scheduled") } }
         .task {
             do { let v = try await store.pipeline("scheduled"); withAnimation(Motion.standard) { items = v } }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
@@ -574,6 +582,7 @@ struct InsightClips: View {
                 }
             } else if error == nil { LoadingBlock(height: 220) }
         }
+        .onAppear { if d == nil { d = store.known(ClipsStore.pipelinePath("clips")) } }
         .task {
             do { let v = try await store.clipsMade(); withAnimation(Motion.standard) { d = v } }
             catch is CancellationError {} catch { self.error = error.localizedDescription }

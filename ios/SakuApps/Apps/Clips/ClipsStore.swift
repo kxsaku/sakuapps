@@ -27,31 +27,86 @@ final class ClipsStore: ObservableObject {
     private static let passKey = "clips.password"
     private var pulseTask: Task<Void, Never>?
 
+    // Long-lived (AppStores.shared.clips): where the user was, so re-entry shows the same place.
+    var savedTab: ClipsTab = .today
+    var savedTodayPath: [ClipsMoreRoute] = []
+    var savedMorePath: [ClipsMoreRoute] = []
+    var savedStudioPath: [ClipsStudioRoute] = []
+
+    private let startFlight = SingleFlight()
+    /// The session was confirmed with the server since launch (an open gate from a snapshot isn't, yet).
+    private var verified = false
+    /// The Clips screens are on screen (the pulse only runs while they are).
+    private var visible = false
+    private var lastRefresh: Date?
+    private var offlineShown = false
+
     init() {
         api.reauth = { [weak self] in try await self?.reauthenticate() }
+        // Draw the last Today screen at once when this phone is signed in; start() then checks quietly.
+        if let o: COverview = known("api/overview") {
+            overview = o
+            reviewCount = o.actions?.review ?? 0
+            if Keychain.get(Self.passKey) != nil { gate = .open }
+        }
     }
 
     // MARK: sign-in
 
-    func start() async {
-        gate = .checking
-        do {
-            struct S: Decodable { let setup: Bool; let authed: Bool }
-            let s: S = try await api.get("api/auth")
-            if s.authed { opened(); return }
-            if s.setup { gate = .setup; return }
-            if Keychain.get(Self.passKey) != nil, (try? await reauthenticate()) != nil { opened(); return }
-            gate = .signIn
-        } catch is CancellationError {
-        } catch {
-            gate = .unreachable(error.localizedDescription)
+    /// Opening the app (Root appeared). Already open and checked: refresh quietly, no loading states.
+    func enter() async {
+        visible = true
+        if gate == .open && verified {
+            startPulse()
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { return }
+            await loadOverview()
+        } else {
+            await start()
         }
     }
 
-    private func opened() {
-        withAnimation(Motion.standard) { gate = .open }
-        startPulse()
-        Task { await loadOverview() }
+    /// The Clips screens went away.
+    func leave() {
+        visible = false
+        stopPulse()
+        stopAudio()
+    }
+
+    func start() async {
+        await startFlight.run { [weak self] in await self?.startNow() }
+    }
+
+    private func startNow() async {
+        let wasOpen = gate == .open
+        if !wasOpen { gate = .checking }
+        do {
+            struct S: Decodable { let setup: Bool; let authed: Bool }
+            let s: S = try await api.get("api/auth")
+            if s.authed { opened(load: false); await loadOverview(); return }
+            if s.setup { gate = .setup; return }
+            if Keychain.get(Self.passKey) != nil, (try? await reauthenticate()) != nil { opened(load: false); await loadOverview(); return }
+            gate = .signIn
+        } catch is CancellationError {
+        } catch {
+            let unauthorized = (error as? APIError) == APIError.unauthorized
+            if wasOpen, gate == .open, !unauthorized {
+                // Showing saved data: stay on it, say so once.
+                if !offlineShown {
+                    offlineShown = true
+                    toaster.show("Offline. Showing saved data.", tone: .warn)
+                }
+            } else {
+                gate = .unreachable(error.localizedDescription)
+            }
+        }
+    }
+
+    private func opened(load: Bool = true) {
+        verified = true
+        offlineShown = false
+        if gate != .open { withAnimation(Motion.standard) { gate = .open } }
+        if visible { startPulse() }
+        if load { Task { await loadOverview() } }
     }
 
     private func reauthenticate() async throws {
@@ -101,6 +156,11 @@ final class ClipsStore: ObservableObject {
         _ = try? await api.raw("POST", "api/auth/logout", retry: false)
         Keychain.set(nil, for: Self.passKey)
         stopPulse()
+        verified = false
+        api.forgetSnapshots()
+        ScreenMemo.clear(prefix: "clips.")
+        overview = nil
+        savedTodayPath = []; savedMorePath = []; savedStudioPath = []
         gate = .signIn
     }
 
@@ -127,6 +187,32 @@ final class ClipsStore: ObservableObject {
         try api.decodeJSON(try await api.raw("GET", path, timeout: timeout).0)
     }
 
+    // MARK: last known replies (instant screens)
+
+    /// GET that also keeps the reply: in memory (ScreenMemo) always, on disk (snapshot) unless `disk: false`.
+    /// Use `disk: false` for anything that may carry tokens or private settings.
+    func kept<T: Decodable>(_ path: String, as type: T.Type = T.self, timeout: TimeInterval = 30,
+                            disk: Bool = true) async throws -> T {
+        let data = try await api.raw("GET", path, timeout: timeout).0
+        let v: T = try api.decodeJSON(data)
+        if disk { api.remember(path, data: data) }
+        ScreenMemo.set("clips." + path, v)
+        return v
+    }
+
+    /// The last reply kept for `path` (memory first, then the disk snapshot), for drawing a screen at once.
+    func known<T: Decodable>(_ path: String, as type: T.Type = T.self) -> T? {
+        if let v = ScreenMemo.get("clips." + path, as: T.self) { return v }
+        return api.peek(path)
+    }
+
+    static func viewsPath(_ range: String) -> String { "api/insights/views?range=\(range)" }
+    static func postedPath(_ range: String) -> String { "api/insights/posted?range=\(range)" }
+    static func pipelinePath(_ kind: String) -> String { "api/insights/pipeline?kind=\(kind)" }
+    static func eventsPath(_ level: String?) -> String { "api/events" + (level.map { "?level=\($0)" } ?? "") }
+    static func clipsPath(_ status: String) -> String { "api/clips?status=\(status)&limit=60" }
+    static func bouncePath(hours: Int, show: String) -> String { "api/bounce?hours=\(hours)&show=\(show)" }
+
     // MARK: live refresh
 
     func startPulse() {
@@ -152,7 +238,8 @@ final class ClipsStore: ObservableObject {
 
     func loadOverview() async {
         do {
-            let o: COverview = try await get("api/overview")
+            let o: COverview = try await kept("api/overview")
+            lastRefresh = Date()
             overview = o
             overviewError = nil
             if let a = o.actions {
@@ -174,22 +261,26 @@ final class ClipsStore: ObservableObject {
         }
     }
 
-    func views(_ range: String) async throws -> CViews { try await get("api/insights/views?range=\(range)") }
-    func posted(_ range: String) async throws -> CPosted { try await get("api/insights/posted?range=\(range)") }
-    func earnings() async throws -> CEarnings { try await get("api/insights/earnings") }
+    func views(_ range: String) async throws -> CViews { try await kept(Self.viewsPath(range)) }
+    func posted(_ range: String) async throws -> CPosted { try await kept(Self.postedPath(range)) }
+    func earnings() async throws -> CEarnings { try await kept("api/insights/earnings") }
     func pipeline(_ kind: String) async throws -> [CSource] {
-        let r: CPipelineList = try await get("api/insights/pipeline?kind=\(kind)")
+        let r: CPipelineList = try await kept(Self.pipelinePath(kind))
         return r.items ?? []
     }
-    func clipsMade() async throws -> CClipsMade { try await get("api/insights/pipeline?kind=clips") }
+    func knownPipeline(_ kind: String) -> [CSource]? {
+        let r: CPipelineList? = known(Self.pipelinePath(kind))
+        return r.map { $0.items ?? [] }
+    }
+    func clipsMade() async throws -> CClipsMade { try await kept(Self.pipelinePath("clips")) }
     func events(_ level: String?) async throws -> [CEvent] {
-        try await get("api/events" + (level.map { "?level=\($0)" } ?? ""))
+        try await kept(Self.eventsPath(level))
     }
 
     // MARK: review
 
-    func clips(status: String) async throws -> [CClip] { try await get("api/clips?status=\(status)&limit=60", timeout: 40) }
-    func music() async throws -> CMusic { try await get("api/music") }
+    func clips(status: String) async throws -> [CClip] { try await kept(Self.clipsPath(status), timeout: 40) }
+    func music() async throws -> CMusic { try await kept("api/music") }
     func approve(_ clip: Int, title: String, caption: String, hashtags: [String]) async -> Bool {
         await post("api/clips/\(clip)/approve", ["title": title, "caption": caption, "hashtags": hashtags])
     }
@@ -206,7 +297,7 @@ final class ClipsStore: ObservableObject {
 
     // MARK: posting queue
 
-    func queue() async throws -> CQueue { try await get("api/queue") }
+    func queue() async throws -> CQueue { try await kept("api/queue") }
 
     func setAuto(_ body: [String: Any]) async -> CAuto? { await postFor("api/autopost", body) }
 
@@ -249,7 +340,7 @@ final class ClipsStore: ObservableObject {
 
     // MARK: create
 
-    func requests() async throws -> [CRequest] { try await get("api/requests") }
+    func requests() async throws -> [CRequest] { try await kept("api/requests") }
     func newRequest(text: String, url: String?) async -> Bool {
         var body: [String: Any] = ["text": text]
         if let url, !url.isEmpty { body["url"] = url }
@@ -260,18 +351,18 @@ final class ClipsStore: ObservableObject {
 
     // MARK: steering
 
-    func directions() async throws -> [CDirection] { try await get("api/directions") }
+    func directions() async throws -> [CDirection] { try await kept("api/directions") }
     func direct(_ text: String) async -> Bool { await post("api/directions", ["text": text]) }
-    func works() async throws -> CWorks { try await get("api/works") }
+    func works() async throws -> CWorks { try await kept("api/works") }
     func setSetting(_ key: String, _ value: Any) async -> Bool { await post("api/settings", [key: value]) }
-    func taste() async throws -> CTaste { try await get("api/taste") }
+    func taste() async throws -> CTaste { try await kept("api/taste") }
     func saveNotes(_ notes: String) async -> Bool { await post("api/taste", ["notes": notes]) }
     func relearn() async -> Bool { await post("api/taste", ["relearn": true]) }
 
     // MARK: sources
 
-    func sources() async throws -> [CSourceRow] { try await get("api/sources") }
-    func creators() async throws -> [CCreator] { try await get("api/creators") }
+    func sources() async throws -> [CSourceRow] { try await kept("api/sources") }
+    func creators() async throws -> [CCreator] { try await kept("api/creators") }
     func addCreator(_ url: String, kind: String) async -> String? {
         struct R: Decodable { let name: String? }
         let r: R? = await postFor("api/creators", ["url": url, "kind": kind], timeout: 90)
@@ -290,20 +381,21 @@ final class ClipsStore: ObservableObject {
 
     // MARK: campaigns + stats
 
-    func campaigns() async throws -> [CCampaign] { try await get("api/campaigns") }
+    func campaigns() async throws -> [CCampaign] { try await kept("api/campaigns") }
     func addCampaign(_ body: [String: Any]) async -> [String]? {
         struct R: Decodable { let problems: [String]? }
         let r: R? = await postFor("api/campaigns", body, timeout: 180)
         return r.map { $0.problems ?? [] }
     }
     func updateCampaign(_ id: Int, _ body: [String: Any]) async -> Bool { await post("api/campaigns/\(id)", body) }
-    func stats() async throws -> CStats { try await get("api/stats") }
+    func stats() async throws -> CStats { try await kept("api/stats") }
     func logPayout(amount: String, note: String) async -> Bool { await post("api/earnings", ["amount": amount, "note": note]) }
 
     // MARK: bounce
 
-    func bounce(hours: Int, show: String) async throws -> CBounce { try await get("api/bounce?hours=\(hours)&show=\(show)") }
-    func bounceReader() async throws -> CReader { try await get("api/bounce/reader", timeout: 70) }
+    func bounce(hours: Int, show: String) async throws -> CBounce { try await kept(Self.bouncePath(hours: hours, show: show)) }
+    /// Memory only: the reply carries the reader's session.
+    func bounceReader() async throws -> CReader { try await kept("api/bounce/reader", timeout: 70, disk: false) }
     func bounceDismiss(_ id: Int) async -> Bool { await post("api/bounce/dismiss", ["id": id]) }
     func bounceAuto(_ body: [String: Any]) async -> CBounce.Auto? { await postFor("api/bounce/auto", body) }
     func bounceCredit(_ account: Int, _ on: Bool) async -> Bool { await post("api/bounce/accounts/\(account)/credit", ["on": on]) }
@@ -332,6 +424,7 @@ final class ClipsStore: ObservableObject {
 
     // MARK: setup
 
+    // Not kept anywhere: account and settings replies may carry webhooks/keys, and Setup seeds edit fields from them.
     func accounts() async throws -> CAccounts { try await get("api/accounts") }
     func settings() async throws -> CJ { try await get("api/settings") }
     func saveSettings(_ body: [String: Any]) async -> Bool { await post("api/settings", body) }
@@ -355,8 +448,8 @@ final class ClipsStore: ObservableObject {
 
     // MARK: studio
 
-    func studioHome() async throws -> CStudioHome { try await get("api/studio") }
-    func studioProject(_ id: Int) async throws -> CStudioProject { try await get("api/studio/\(id)") }
+    func studioHome() async throws -> CStudioHome { try await kept("api/studio") }
+    func studioProject(_ id: Int) async throws -> CStudioProject { try await kept("api/studio/\(id)") }
     func studioStamp(_ id: Int) async throws -> CStudioStamp { try await get("api/studio/\(id)/stamp", timeout: 15) }
     func studioNew(prompt: String, settings: [String: Any], remember: Bool) async -> Int? {
         struct R: Decodable { let id: Int }
@@ -381,9 +474,12 @@ final class ClipsStore: ObservableObject {
         return r["alts"].array
     }
     func ideas() async throws -> [CIdea] {
-        struct R: Decodable { let ideas: [CIdea] }
-        let r: R = try await get("api/ideas")
+        let r: CIdeasReply = try await kept("api/ideas")
         return r.ideas
+    }
+    func knownIdeas() -> [CIdea]? {
+        let r: CIdeasReply? = known("api/ideas")
+        return r?.ideas
     }
     func newIdea(_ text: String) async -> Bool { await post("api/ideas", ["text": text]) }
     func deleteIdea(_ id: Int) async -> Bool { await post("api/ideas/\(id)/delete") }
@@ -410,6 +506,25 @@ final class ClipsStore: ObservableObject {
     /// Downloads a signed-in file for the share sheet (save to Photos / Files).
     func download(_ path: String, as name: String) async -> URL? {
         do { return try await api.download(path, as: name) } catch { report(error); return nil }
+    }
+}
+
+struct CIdeasReply: Decodable { let ideas: [CIdea] }
+
+// MARK: - Warm-up
+
+extension ClipsStore: WarmableStore {
+    /// Silent: signs in only with the saved password, never shows the password screen, never starts the pulse.
+    func warm() async {
+        if gate == .open && verified { await loadOverview() } else { await start() }
+        guard gate == .open, verified else { return }
+        let range = UserDefaults.standard.string(forKey: "clips.viewsRange") ?? "7d"
+        await withTaskGroup(of: Void.self) { g in
+            g.addTask { _ = try? await self.queue() }
+            g.addTask { _ = try? await self.works() }
+            g.addTask { _ = try? await self.requests() }
+            g.addTask { _ = try? await self.views(range) }
+        }
     }
 }
 

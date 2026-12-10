@@ -56,7 +56,16 @@ jobs:
         run: |
           APP=ios/build/Build/Products/Release-iphoneos/SakuApps.app
           test -d "$APP"
-          codesign --force --sign - --timestamp=none "$APP"
+          WIDGET="$APP/PlugIns/SakuAppsWidget.appex"
+          test -d "$WIDGET"
+          # Ad-hoc signatures that CARRY the entitlements (inside first, then the app): Impactor/atvloadly reads
+          # the App Group from each binary and registers it for the free account. Without them the widget
+          # falls back to the token pasted in Edit Widget.
+          codesign --force --sign - --timestamp=none --entitlements ios/SakuAppsWidget/SakuAppsWidget.entitlements "$WIDGET"
+          codesign --force --sign - --timestamp=none --entitlements ios/SakuApps/Support/SakuApps.entitlements "$APP"
+          codesign -d --entitlements - "$WIDGET" 2>&1 | grep -q "group.com.saku.sakuapps"
+          codesign -d --entitlements - "$APP" 2>&1 | grep -q "group.com.saku.sakuapps"
+          ls -la "$APP/PlugIns"
           rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
           zip -qry SakuApps.ipa Payload
           shasum -a 256 SakuApps.ipa | tee SakuApps.ipa.sha256

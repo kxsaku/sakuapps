@@ -4,7 +4,7 @@ enum BooksTab: Hashable { case library, find, downloads }
 
 struct BooksRoot: View {
     let goHome: () -> Void
-    @StateObject private var store = BooksStore()
+    @StateObject private var store = AppStores.shared.books
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -27,7 +27,7 @@ struct BooksRoot: View {
             }
         }
         .modifier(ToastHost(toaster: store.toaster))
-        .task { await store.start() }
+        .task { await store.enter() }
         .onChange(of: phase) { _, p in
             if p == .active {
                 if store.gate.needsRetry { Task { await store.start() } }
@@ -40,9 +40,17 @@ struct BooksRoot: View {
 struct BooksTabs: View {
     @ObservedObject var store: BooksStore
     let goHome: () -> Void
-    @State private var tab: BooksTab = .library
-    @State private var libPath: [Int] = []
+    @State private var tab: BooksTab
+    @State private var libPath: [Int]
     @Environment(\.appAccent) private var accent
+
+    init(store: BooksStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        // Back from another app: the same tab and page as before.
+        _tab = State(initialValue: store.savedTab)
+        _libPath = State(initialValue: store.savedLibPath)
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -61,6 +69,8 @@ struct BooksTabs: View {
             if s == "books.downloads" { tab = .downloads }
             if s == "books.detail" || s == "books.reader" { libPath = [12] }
         }
+        .onChange(of: tab) { _, t in store.savedTab = t }
+        .onChange(of: libPath) { _, p in store.savedLibPath = p }
     }
 }
 
@@ -71,6 +81,13 @@ struct BookCover: View {
     let path: String?
     var tint: Color = Palette.surface3
     @State private var image: UIImage?
+
+    init(store: BooksStore, path: String?, tint: Color = Palette.surface3) {
+        self.store = store
+        self.path = path
+        self.tint = tint
+        _image = State(initialValue: path.flatMap { store.images.cached($0) })   // seen before: no fade-in
+    }
 
     var body: some View {
         tint
@@ -84,8 +101,8 @@ struct BookCover: View {
             .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .task(id: path) {
-            guard let path else { return }
-            if let c = store.images.cached(path) { image = c; return }
+            guard let path else { image = nil; return }
+            if let c = store.images.cached(path) { if image !== c { image = c }; return }
             let i = await store.images.load(path)
             withAnimation(Motion.quick) { image = i }
         }
@@ -246,6 +263,14 @@ struct BookDetailView: View {
     @State private var confirmReset = false
     @State private var shareURL: URL?
 
+    init(store: BooksStore, seriesId: Int) {
+        self.store = store
+        self.seriesId = seriesId
+        // Opened before: draw it at once; load() below refreshes it in place.
+        _detail = State(initialValue: store.cachedDetail(seriesId))
+        _extra = State(initialValue: ScreenMemo.get("books.extra.\(seriesId)"))
+    }
+
     var body: some View {
         ScrollView {
             if let d = detail { content(d) }
@@ -279,14 +304,18 @@ struct BookDetailView: View {
         error = nil
         do {
             let d = try await store.detail(seriesId)
-            withAnimation(Motion.standard) { detail = d }
-            extra = await store.extra(seriesId)
+            if detail == nil { withAnimation(Motion.standard) { detail = d } } else { detail = d }
+            if let x = await store.extra(seriesId) {
+                extra = x
+                ScreenMemo.set("books.extra.\(seriesId)", x)
+            }
             if Demo.isOn, Demo.screen == "books.reader", let b = d.book { await open(b) }
         } catch is CancellationError {
         } catch APIError.server(404, _) {
+            detail = nil
             error = "This book isn't in the library any more."
         } catch {
-            self.error = error.localizedDescription
+            if detail == nil { self.error = error.localizedDescription }   // keep showing the saved page
         }
     }
 
@@ -512,6 +541,16 @@ struct FindView: View {
     @State private var lastRun = ""
     @FocusState private var focused: Bool
 
+    init(store: BooksStore, goHome: @escaping () -> Void, showDownloads: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        self.showDownloads = showDownloads
+        // The last search stays on screen when coming back to SakuBooks.
+        _query = State(initialValue: store.findQuery)
+        _outcome = State(initialValue: store.findOutcome)
+        _lastRun = State(initialValue: store.findOutcome == nil ? "" : store.findQuery)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
@@ -595,6 +634,8 @@ struct FindView: View {
             do {
                 let o = try await store.search(q)
                 withAnimation(Motion.standard) { outcome = o }
+                store.findQuery = q
+                store.findOutcome = o
                 if Demo.isOn, Demo.screen == "books.releases", case .found(let rows) = o { picked = rows.first }
             } catch is CancellationError {
             } catch {
@@ -643,6 +684,14 @@ struct ReleasesSheet: View {
     @State private var error: String?
     @State private var confirm: BRelease?
     @State private var sending: String?
+
+    init(store: BooksStore, found: BFound, showDownloads: @escaping () -> Void) {
+        self.store = store
+        self.found = found
+        self.showDownloads = showDownloads
+        _rows = State(initialValue: ScreenMemo.get(Self.memoKey(found)))   // looked up before: show at once
+    }
+    private static func memoKey(_ f: BFound) -> String { "books.releases.\(f.provider).\(f.provider_id)" }
 
     var body: some View {
         NavigationStack {
@@ -711,9 +760,13 @@ struct ReleasesSheet: View {
 
     private func load() async {
         error = nil
-        do { let r = try await store.releases(found); withAnimation(Motion.standard) { rows = r } }
+        do {
+            let r = try await store.releases(found)
+            withAnimation(Motion.standard) { rows = r }
+            ScreenMemo.set(Self.memoKey(found), r)
+        }
         catch is CancellationError {}
-        catch { self.error = error.localizedDescription }
+        catch { if rows == nil { self.error = error.localizedDescription } }
     }
 
     private func send(_ r: BRelease) async {

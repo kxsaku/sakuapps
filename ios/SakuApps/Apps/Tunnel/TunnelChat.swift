@@ -609,6 +609,14 @@ struct MediaThumb: View {
     var square = false
     @State private var image: UIImage?
 
+    init(store: TunnelStore, item: TItem, maxWidth: CGFloat = 260, square: Bool = false) {
+        self.store = store
+        self.item = item
+        self.maxWidth = maxWidth
+        self.square = square
+        _image = State(initialValue: store.images.cached(item.id))   // decoded, in memory: no fade-in on return
+    }
+
     var body: some View {
         let ratio = square ? 1 : min(max(item.aspect, 0.6), 1.9)
         ZStack {

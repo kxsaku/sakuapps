@@ -354,12 +354,19 @@ struct LDashGradesScreen: View {
     @State private var targetLoading = false
     @State private var streak: LDashProductivity?
     @State private var streakLoading = false
+    @State private var streakFresh = false
     @FocusState private var focused: Int?
 
     init(store: LearnStore, openCourse: ((Int) -> Void)? = nil, openAssignment: ((Int) -> Void)? = nil) {
         _store = ObservedObject(wrappedValue: store)
         self.openCourse = openCourse
         self.openAssignment = openAssignment
+        // Last kept replies: draw at once, refresh in place.
+        let g = store.kept("api/grades", as: LDashGrades.self)
+        _grades = State(initialValue: g)
+        _analytics = State(initialValue: store.kept("api/grades/analytics", as: LDashAnalytics.self))
+        _streak = State(initialValue: store.kept("api/analytics/productivity", as: LDashProductivity.self))
+        _loading = State(initialValue: g == nil)
     }
 
     private var tabBinding: Binding<String> {
@@ -414,7 +421,7 @@ struct LDashGradesScreen: View {
             if let aa { analytics = aa }
             loading = false
         }
-        if tab == "Streaks" { streak = nil; await loadStreak() }
+        if tab == "Streaks" { await loadStreak() }
     }
 
     private var skeleton: some View {
@@ -1045,7 +1052,8 @@ struct LDashGradesScreen: View {
         guard !streakLoading else { return }
         streakLoading = true
         let s = try? await store.ldashProductivity()
-        withAnimation(Motion.standard) { streak = s; streakLoading = false }
+        if s != nil { streakFresh = true }
+        withAnimation(Motion.standard) { if let s { streak = s }; streakLoading = false }
     }
 
     @ViewBuilder private var streaksTab: some View {
@@ -1058,7 +1066,7 @@ struct LDashGradesScreen: View {
                 LDashEmpty(text: "No submission data")
             }
         }
-        .task { if streak == nil { await loadStreak() } }
+        .task { if streak == nil || !streakFresh { await loadStreak() } }
     }
 
     @ViewBuilder private func streakBody(_ s: LDashProductivity) -> some View {

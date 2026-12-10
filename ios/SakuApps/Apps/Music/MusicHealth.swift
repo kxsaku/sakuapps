@@ -98,6 +98,14 @@ struct ReviewList: View {
     @State private var error: String?
     @State private var open: MReviewItem?
 
+    init(store: MusicStore) {
+        self.store = store
+        // Open list: last reply (kept on disk); shown at once, refreshed in place.
+        _list = State(initialValue: ScreenMemo.get(Self.memoKey(false), as: [MReviewItem].self) ?? store.api.peek(MusicStore.Snap.reviews, as: MReviewList.self)?.items)
+    }
+
+    private static func memoKey(_ resolved: Bool) -> String { resolved ? "music.review.resolved" : "music.review.open" }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
@@ -126,7 +134,10 @@ struct ReviewList: View {
             .padding(Space.l).padding(.bottom, 100)
         }
         .refreshable { await load() }
-        .task(id: resolved) { await load() }
+        .task(id: resolved) {
+            if let m: [MReviewItem] = ScreenMemo.get(Self.memoKey(resolved)) { list = m }
+            await load()
+        }
         .sheet(item: $open, onDismiss: { Task { await load(); await store.loadReviewCount() } }) { it in
             AuditionSheet(store: store, item: it)
         }
@@ -142,10 +153,13 @@ struct ReviewList: View {
             if resolved {
                 var all: [MReviewItem] = []
                 for s in ["replaced", "kept", "removed", "superseded"] { all += try await store.reviews(s).items }
-                list = all.sorted { ($0.resolved_at ?? 0) > ($1.resolved_at ?? 0) }
+                let sorted = all.sorted { ($0.resolved_at ?? 0) > ($1.resolved_at ?? 0) }
+                list = sorted
+                ScreenMemo.set(Self.memoKey(true), sorted)
             } else {
                 let r = try await store.reviews("open")
                 list = r.items
+                ScreenMemo.set(Self.memoKey(false), r.items)
                 store.openReviews = r.counts?.open ?? r.items.count
             }
             error = nil
@@ -533,6 +547,11 @@ struct DupesList: View {
     @State private var mergeAllOpen = false
     @State private var undoOpen = false
 
+    init(store: MusicStore) {
+        self.store = store
+        _dupes = State(initialValue: ScreenMemo.get("music.dupes"))
+    }
+
     private static let kinds: [(String, String, String)] = [
         ("duplicate", "Duplicates", "The same recording more than once."),
         ("wrong_file", "Wrong file", "Same audio filed under different song names \u{2014} one of them is mislabeled."),
@@ -642,7 +661,7 @@ struct DupesList: View {
     }
 
     private func load() async {
-        do { let d = try await store.dupes(); withAnimation(Motion.quick) { dupes = d }; error = nil }
+        do { let d = try await store.dupes(); withAnimation(Motion.quick) { dupes = d }; error = nil; ScreenMemo.set("music.dupes", d) }
         catch is CancellationError {}
         catch let e { error = e.localizedDescription }
     }

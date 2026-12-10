@@ -124,7 +124,7 @@ struct LKnowCourse: Decodable {
 // MARK: - Store calls
 
 extension LearnStore {
-    func knowOverview() async throws -> [LKnowCourseSummary] { try await fetch("api/knowledge", timeout: 45) }
+    func knowOverview() async throws -> [LKnowCourseSummary] { try await fetchKept("api/knowledge", timeout: 45) }
     func knowCourse(_ cid: Int) async throws -> LKnowCourse { try await fetch("api/knowledge/\(cid)", timeout: 45) }
 
     /// The id is the MODULE ITEM id (items[].module_item_id), not items[].id.
@@ -221,6 +221,11 @@ struct LKnowScreen: View {
     @State private var open: LKnowRef?
     @Environment(\.appAccent) private var accent
 
+    init(store: LearnStore) {
+        _store = ObservedObject(wrappedValue: store)
+        _list = State(initialValue: store.kept("api/knowledge", as: [LKnowCourseSummary].self))   // last kept: draw at once
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.m) {
@@ -278,7 +283,7 @@ struct LKnowScreen: View {
                     Pill(text: c.syllabus_parsed == true ? "Syllabus" : "No Syllabus", tone: c.syllabus_parsed == true ? .ok : .neutral)
                     let covers = (c.textbooks ?? []).prefix(3).compactMap { $0.cover_url }.compactMap { URL(string: $0) }
                     ForEach(covers, id: \.self) { u in
-                        AsyncImage(url: u) { img in img.resizable().scaledToFill() } placeholder: { Palette.surface3 }
+                        CachedAsyncImage(url: u) { img in img.resizable().scaledToFill() } placeholder: { Palette.surface3 }
                             .frame(width: 24, height: 32)
                             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
@@ -492,7 +497,7 @@ struct LKnowCourseScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
                 if let s = b.cover_url, let u = URL(string: s) {
-                    AsyncImage(url: u) { img in img.resizable().scaledToFill() } placeholder: { Palette.surface3 }
+                    CachedAsyncImage(url: u) { img in img.resizable().scaledToFill() } placeholder: { Palette.surface3 }
                 } else {
                     ZStack {
                         accent.opacity(0.1)

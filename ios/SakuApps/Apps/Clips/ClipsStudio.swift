@@ -83,6 +83,13 @@ struct ClipsStudioMake: View {
                 LoadingBlock(height: 280)
             }
         }
+        .onAppear {
+            // Last known Studio home first, so the form and the videos are there at once.
+            if home == nil, let h: CStudioHome = store.known("api/studio") {
+                s = Self.draft ?? CStudioSettings(h.defaults)
+                home = h
+            }
+        }
         .task { text = Self.prompt; await load() }
         .onChange(of: text) { _, t in Self.prompt = t }
         .onChange(of: s) { _, v in Self.draft = v }
@@ -419,6 +426,7 @@ struct ClipsIdeasPane: View {
                 ForEach(ideas) { i in ClipsIdeaCard(i: i, make: make, remove: { remove(i) }) }
             } else if error == nil { LoadingBlock(height: 160) }
         }
+        .onAppear { if ideas == nil { ideas = store.knownIdeas() } }
         .task {
             // poll every 4 s while a check is running
             while !Task.isCancelled {

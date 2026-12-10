@@ -4,7 +4,7 @@ import SwiftUI
 
 struct TimeRoot: View {
     let goHome: () -> Void
-    @StateObject private var store = TimeStore()
+    @StateObject private var store = AppStores.shared.time
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -29,14 +29,14 @@ struct TimeRoot: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .modifier(ToastHost(toaster: store.toaster))
-        .task { await store.start() }
+        .task { await store.enter() }
         .onChange(of: phase) { _, p in
             // Back from the background with no connection yet: try again instead of waiting forever.
             if p == .active, store.gate.needsRetry {
                 Task { await store.start() }
             }
         }
-        .onDisappear { store.stopPolling() }
+        .onDisappear { store.leave() }
     }
 }
 
@@ -110,7 +110,7 @@ struct TimeHome: View {
         } message: {
             Text("Each day is entered the same way the 4:00 PM run does it, oldest first. Days that can't run yet are skipped with a reason.")
         }
-        .onChange(of: phase) { _, p in if p == .active { Task { await store.refreshAll() } } else { store.stopPolling() } }
+        .onChange(of: phase) { _, p in if p == .active { Task { await store.refreshAll(quiet: true) } } else { store.stopPolling() } }
         .onAppear(perform: demoOpen)
     }
 

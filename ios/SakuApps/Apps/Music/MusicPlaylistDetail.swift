@@ -27,6 +27,14 @@ struct PlaylistPage: View {
     @State private var confirmLibraryDelete = false
     @State private var confirmPlaylistDelete = false
 
+    init(store: MusicStore, key: String) {
+        self.store = store
+        self.key = key
+        // Shown last time this session: draw it now, refresh in place.
+        _tracks = State(initialValue: ScreenMemo.get("music.playlist.\(key)"))
+        _origins = State(initialValue: ScreenMemo.get("music.playlist.origins.\(key)"))
+    }
+
     private var playlist: MPlaylist? { store.playlists.first { $0.key == key } }
     private var auto: [String: MOrigins.Auto] { origins?.auto ?? [:] }
     private var all: [MPlexTrack] { tracks ?? [] }
@@ -301,6 +309,8 @@ struct PlaylistPage: View {
                 error = nil
                 selected = selected.intersection(Set(t.map(\.id)))
             }
+            ScreenMemo.set("music.playlist.\(key)", t)
+            ScreenMemo.set("music.playlist.origins.\(key)", o)
             if store.playlists.isEmpty { await store.loadPlaylists() }
             if Demo.isOn, Demo.screen == "music.playlist.select", selected.isEmpty {
                 selecting = true
@@ -435,6 +445,12 @@ struct TrackerPage: View {
     @State private var confirmStop = false
     @State private var confirmRemove = false
 
+    init(store: MusicStore, trackerId: Int) {
+        self.store = store
+        self.trackerId = trackerId
+        _t = State(initialValue: ScreenMemo.get("music.tracker.\(trackerId)"))
+    }
+
     private var songs: [MTracker.Item] {
         (t?.items ?? []).filter { $0.origin == "tracker" }.sorted { a, b in
             let ia = itemStateOrder.firstIndex(of: a.state ?? "") ?? 99
@@ -509,6 +525,7 @@ struct TrackerPage: View {
         do {
             let r = try await store.tracker(trackerId)
             withAnimation(Motion.standard) { t = r; error = nil }
+            ScreenMemo.set("music.tracker.\(trackerId)", r)
         } catch is CancellationError {
         } catch let e { if t == nil { error = e.localizedDescription } }
     }

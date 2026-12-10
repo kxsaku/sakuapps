@@ -26,28 +26,60 @@ final class TimeStore: ObservableObject {
 
     private var pollTask: Task<Void, Never>?
     private static let pinKey = "time.pin"
+    private let flight = SingleFlight()
+    private var lastRefresh: Date?
+    /// True while SakuTime is on screen; the 8 s live poll only runs then (the store outlives the screen).
+    private var visible = false
 
     init() {
         api.reauth = { [weak self] in try await self?.reauthenticate() }
+        // Draw last time's month at once (signed in on this phone before), then refresh quietly.
+        if let m: Month = api.peek("api/month") { month = m }
+        if let all: [RunRow] = api.peek("api/runs") { runs = Self.recent(all) }
+        if month != nil, Keychain.get(Self.pinKey) != nil { gate = .open }
     }
 
     // MARK: sign-in
 
+    /// The screen opened (first time, or back from another app). Open already: refresh quietly.
+    func enter() async {
+        visible = true
+        if gate == .open {
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { schedulePoll(); return }
+            await refreshAll(quiet: true)
+        } else {
+            await start()
+        }
+    }
+
+    /// The screen went away (back to the SakuApps list).
+    func leave() {
+        visible = false
+        stopPolling()
+    }
+
     func start() async {
-        gate = .checking
+        await flight.run { [weak self] in await self?.startNow() }
+    }
+
+    private func startNow() async {
+        let optimistic = gate == .open                // showing saved data: keep it up while checking
+        if !optimistic { gate = .checking }
         do {
             let s: SessionState = try await api.get("api/session")
-            if s.authed { gate = .open; await refreshAll(); return }
+            if s.authed { gate = .open; await refreshAll(quiet: true); return }
             if !s.has_pin { gate = .createPin; return }
             if Keychain.get(Self.pinKey) != nil, (try? await reauthenticate()) != nil {
-                gate = .open; await refreshAll(); return
+                gate = .open; await refreshAll(quiet: true); return
             }
             gate = .enterPin
         } catch is CancellationError {
             return                                    // started again when the screen reappears
         } catch let e as APIError {
+            if optimistic { toaster.show("Offline. Showing saved data.", tone: .warn); return }
             gate = .unreachable(e.localizedDescription)
         } catch {
+            if optimistic { toaster.show("Offline. Showing saved data.", tone: .warn); return }
             gate = .unreachable(error.localizedDescription)
         }
     }
@@ -82,25 +114,34 @@ final class TimeStore: ObservableObject {
         _ = try? await api.raw("POST", "api/logout", retry: false)
         Keychain.set(nil, for: Self.pinKey)
         stopPolling()
-        month = nil; runs = nil; codes = nil
+        month = nil; runs = nil; codes = nil; ym = nil; lastRefresh = nil
+        api.forgetSnapshots()
+        ScreenMemo.clear(prefix: "time.")
         withAnimation(Motion.standard) { gate = .enterPin }
     }
 
     // MARK: loading
 
-    func refreshAll() async {
-        async let m: Void = loadMonth()
+    /// `quiet`: a background refresh of data already on screen (no dimming of the calendar).
+    func refreshAll(quiet: Bool = false) async {
+        lastRefresh = Date()
+        async let m: Void = loadMonth(quiet: quiet)
         async let r: Void = loadRuns()
         _ = await (m, r)
     }
 
-    func loadMonth() async {
-        loadingMonth = true
-        defer { loadingMonth = false }
+    func loadMonth(quiet: Bool = false) async {
+        if !quiet { loadingMonth = true }
+        defer { if !quiet { loadingMonth = false } }
+        let path = "api/month" + (ym.map { "?ym=\($0)" } ?? "")
         do {
-            let m: Month = try await api.get("api/month" + (ym.map { "?ym=\($0)" } ?? ""))
+            let data = try await api.raw("GET", path).0
+            let m: Month = try api.decodeJSON(data)
             month = m
             ym = m.ym
+            api.remember(path, data: data)
+            // The current month is what opens first next time (asked for without ?ym=).
+            if path != "api/month", m.today.hasPrefix(m.ym) { api.remember("api/month", data: data) }
             schedulePoll()
         } catch {
             report(error)
@@ -109,9 +150,13 @@ final class TimeStore: ObservableObject {
 
     func loadRuns() async {
         do {
-            let all: [RunRow] = try await api.get("api/runs")
-            runs = Array(all.filter { $0.date != nil && ($0.kind == "fill" || $0.kind == "sweep") }.prefix(8))
+            let all: [RunRow] = try await api.getCached("api/runs")
+            runs = Self.recent(all)
         } catch { /* not fatal: the card shows its empty state */ }
+    }
+
+    private static func recent(_ all: [RunRow]) -> [RunRow] {
+        Array(all.filter { $0.date != nil && ($0.kind == "fill" || $0.kind == "sweep") }.prefix(8))
     }
 
     func loadCodes() async {
@@ -126,6 +171,8 @@ final class TimeStore: ObservableObject {
         if m < 1 { m = 12; y -= 1 }
         if m > 12 { m = 1; y += 1 }
         ym = String(format: "%04d-%02d", y, m)
+        // A month seen before draws at once; the reply below replaces it in place.
+        if let ym, let seen: Month = api.peek("api/month?ym=\(ym)") { month = seen }
         UISelectionFeedbackGenerator().selectionChanged()
         Task { await loadMonth() }
     }
@@ -133,7 +180,7 @@ final class TimeStore: ObservableObject {
     // Live while a run is going: refresh every 8 s, only while something is running or queued.
     private func schedulePoll() {
         pollTask?.cancel()
-        guard let m = month, !m.active.isEmpty else { return }
+        guard visible, let m = month, !m.active.isEmpty else { return }
         pollTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             guard !Task.isCancelled else { return }
@@ -212,11 +259,15 @@ final class TimeStore: ObservableObject {
         } catch { report(error); return false }
     }
 
+    /// Run screenshots: kept decoded in memory only (they show timesheet pages), so reopening one is instant.
     func screenshot(_ name: String) async -> UIImage? {
         let safe = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        guard let r = try? await api.raw("GET", "shots/\(safe)") else { return nil }
-        return UIImage(data: r.0)
+        let api = self.api
+        return await ImagePipeline.shared.image(key: Self.shotKey(name), disk: false) {
+            try? await api.raw("GET", "shots/\(safe)").0
+        }
     }
+    static func shotKey(_ name: String) -> String { "time.shot." + name }
 
     // MARK: selection
 
@@ -234,7 +285,20 @@ final class TimeStore: ObservableObject {
     private func report(_ error: Error) {
         if error is CancellationError { return }
         if let e = error as? APIError, e == .unauthorized { gate = .enterPin; return }
+        if !visible { return }                        // a background warm-up failed: say nothing off screen
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         toaster.show(error.localizedDescription, tone: .bad, seconds: 6)
+    }
+}
+
+extension TimeStore: WarmableStore {
+    /// Silent: the session cookie or the PIN saved in the Keychain, never the PIN screen.
+    func warm() async {
+        if gate == .open {
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 15 { return }
+            await refreshAll(quiet: true)
+        } else {
+            await start()
+        }
     }
 }

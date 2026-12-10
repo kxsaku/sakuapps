@@ -153,3 +153,6 @@ struct NotifySetup: Decodable {
     let token: String
     let topic: String
 }
+
+/// GET /api/widget/token: the read-only token for the Home Screen widget (only after an unlock).
+struct WidgetToken: Decodable { let token: String }

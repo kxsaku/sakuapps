@@ -6,7 +6,7 @@ enum ClipsTab: Hashable { case today, queue, create, studio, more }
 
 struct ClipsRoot: View {
     let goHome: () -> Void
-    @StateObject private var store = ClipsStore()
+    @StateObject private var store = AppStores.shared.clips
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -29,14 +29,14 @@ struct ClipsRoot: View {
             }
         }
         .modifier(ToastHost(toaster: store.toaster))
-        .task { await store.start() }
+        .task { await store.enter() }
         .onChange(of: phase) { _, p in
             if p == .active {
                 if store.gate.needsRetry { Task { await store.start() } }
                 else if store.gate == .open { store.startPulse() }
             } else if p == .background { store.stopPulse() }
         }
-        .onDisappear { store.stopPulse(); store.stopAudio() }
+        .onDisappear { store.leave() }
     }
 }
 
@@ -72,11 +72,21 @@ struct ClipsSetPassword: View {
 struct ClipsTabs: View {
     @ObservedObject var store: ClipsStore
     let goHome: () -> Void
-    @State private var tab: ClipsTab = .today
-    @State private var todayPath: [ClipsMoreRoute] = []
-    @State private var morePath: [ClipsMoreRoute] = []
-    @State private var studioPath: [ClipsStudioRoute] = []
+    @State private var tab: ClipsTab
+    @State private var todayPath: [ClipsMoreRoute]
+    @State private var morePath: [ClipsMoreRoute]
+    @State private var studioPath: [ClipsStudioRoute]
     @Environment(\.appAccent) private var accent
+
+    init(store: ClipsStore, goHome: @escaping () -> Void) {
+        self.store = store
+        self.goHome = goHome
+        // Back where the user left off (the store outlives this view).
+        _tab = State(initialValue: store.savedTab)
+        _todayPath = State(initialValue: store.savedTodayPath)
+        _morePath = State(initialValue: store.savedMorePath)
+        _studioPath = State(initialValue: store.savedStudioPath)
+    }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -94,6 +104,10 @@ struct ClipsTabs: View {
                 .badge(store.reviewCount)
         }
         .tint(accent)
+        .onChange(of: tab) { _, v in store.savedTab = v }
+        .onChange(of: todayPath) { _, v in store.savedTodayPath = v }
+        .onChange(of: morePath) { _, v in store.savedMorePath = v }
+        .onChange(of: studioPath) { _, v in store.savedStudioPath = v }
         .onAppear {
             guard Demo.isOn, let s = Demo.screen else { return }
             switch s {
@@ -136,11 +150,13 @@ struct ClipsMediaImage: View {
     var fit = false
     @State private var image: UIImage?
     var body: some View {
+        // A thumbnail already in memory is drawn on the first frame (no placeholder flash on return).
+        let shown: UIImage? = image ?? store.images.cached(path)
         ZStack {
             Palette.surface3
-            if let image {
-                if fit { Image(uiImage: image).resizable().scaledToFit().transition(.opacity) }
-                else { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) }
+            if let shown {
+                if fit { Image(uiImage: shown).resizable().scaledToFit().transition(.opacity) }
+                else { Image(uiImage: shown).resizable().scaledToFill().transition(.opacity) }
             }
         }
         .clipped()
@@ -159,7 +175,7 @@ struct ClipsRemoteImage: View {
         ZStack {
             Palette.surface3
             if let s = url, let u = URL(string: s) {
-                AsyncImage(url: u, transaction: Transaction(animation: Motion.quick)) { phase in
+                CachedAsyncImage(url: u, transaction: Transaction(animation: Motion.quick)) { phase in
                     if let i = phase.image { i.resizable().scaledToFill() } else { Color.clear }
                 }
             }
@@ -359,10 +375,13 @@ struct ClipsToday: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: ClipsMoreRoute.self) { ClipsMoreDestination(store: store, route: $0) }
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
-        .refreshable { await store.loadOverview(); works = try? await store.works() }
-        .task(id: store.stamp) { works = try? await store.works() }
+        .refreshable { await store.loadOverview(); if let w = try? await store.works() { works = w } }
+        .task(id: store.stamp) { if let w = try? await store.works() { works = w } }
         .sheet(item: $insight) { k in ClipsInsightSheet(store: store, kind: k) }
-        .onAppear { if Demo.isOn, Demo.screen == "clips.insight" { insight = .views } }
+        .onAppear {
+            if works == nil { works = store.known("api/works") }
+            if Demo.isOn, Demo.screen == "clips.insight" { insight = .views }
+        }
         .confirmationDialog(store.overview?.health?.paused == true ? "Resume the pipeline?" : "Pause the pipeline?",
                             isPresented: $confirmPause, titleVisibility: .visible) {
             if store.overview?.health?.paused == true {
@@ -556,7 +575,12 @@ struct ViewsCard: View {
                 Placeholder(height: 150)
             }
         }
-        .task(id: "\(range)|\(store.stamp.isEmpty ? 0 : 1)") { data = try? await store.views(range) }
+        .onAppear { if data == nil { data = store.known(ClipsStore.viewsPath(range)) } }
+        .task(id: "\(range)|\(store.stamp.isEmpty ? 0 : 1)") {
+            // Last known numbers for this range first (no placeholder flash), then the fresh ones in place.
+            if let k: CViews = store.known(ClipsStore.viewsPath(range)) { data = k }
+            if let v = try? await store.views(range) { data = v }
+        }
     }
 }
 
@@ -621,6 +645,7 @@ struct ClipsQueue: View {
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await load() }
         .task(id: store.stamp) { await load() }
+        .onAppear { if q == nil { q = store.known("api/queue") } }
     }
 
     private func withSheets<V: View>(_ v: V) -> some View {
@@ -1380,6 +1405,7 @@ struct ClipsCreate: View {
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .refreshable { await load() }
         .task(id: store.stamp) { await load() }
+        .onAppear { if rows == nil { rows = store.known("api/requests") } }
         .sheet(item: $opened) { r in ProposalSheet(store: store, request: r) { opened = nil; Task { await load() } } }
     }
 
