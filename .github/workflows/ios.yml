@@ -1,8 +1,8 @@
 name: Build iOS app
 
 # Builds SakuApps on GitHub's free macOS runners (public repo = free minutes).
-#  device:      unsigned SakuApps.ipa (artifact). Published as the "latest" release ONLY when run by hand
-#               with release=true, because atvloadly on docker-host auto-installs every new "latest" release.
+#  device:      unsigned SakuApps.ipa (artifact). Published as the "latest" release ONLY when the commit message
+#               contains [release] (or a manual run with release=true), because atvloadly on docker-host auto-installs every new "latest" release.
 #  screenshots: simulator build in demo mode (synthetic data, no network) -> PNG per screen (artifact).
 
 on:
@@ -69,7 +69,7 @@ jobs:
             ios/build.log
           retention-days: 14
       - name: Publish as the "latest" release
-        if: github.event_name == 'workflow_dispatch' && inputs.release == 'true'
+        if: (github.event_name == 'workflow_dispatch' && inputs.release == 'true') || contains(github.event.head_commit.message, '[release]')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
