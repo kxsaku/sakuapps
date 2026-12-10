@@ -73,7 +73,7 @@ struct CIdea: Decodable, Identifiable, Hashable {
 
 enum CStudio {
     static let steps = ["pitch", "script", "storyboard", "draft", "final", "published"]
-    static let stepLabel: [String: String] = ["pitch": "Pitch", "script": "Script", "storyboard": "Pictures", "draft": "Draft",
+    static let stepLabel: [String: String] = ["pitch": "Pitch", "script": "Script", "storyboard": "Footage", "draft": "Draft",
                                               "final": "Final", "published": "Published"]
     static let motions: [(String, String)] = [("auto", "Auto"), ("zoom_in", "Zoom in"), ("zoom_out", "Zoom out"), ("push", "Slow push"),
                                               ("pan_left", "Pan left"), ("pan_right", "Pan right"), ("none", "Still")]

@@ -356,7 +356,7 @@ extension LearnStore {
         add("Content-Type: \(file.mime)\r\n\r\n")
         body.append(data)
         add("\r\n--\(boundary)--\r\n")
-        return try await api.body("POST", path, data: body, contentType: "multipart/form-data; boundary=\(boundary)", timeout: timeout).0
+        return try await api.body("POST", path, data: body, contentType: "multipart/form-data; boundary=\(boundary)", timeout: timeout, retry: true).0
     }
 
     /// Discussion and message attachments (Canvas "conversation attachments" folder).
@@ -414,7 +414,7 @@ extension LearnStore {
 
     /// Downloads a Canvas file through the server (counts as a Canvas view).
     func workFileDownload(_ file: Int, name: String) async throws -> URL {
-        try await api.download("api/files/\(file)/proxy", as: name)
+        try await api.download("api/files/\(file)/proxy", as: name, retry: true)
     }
 
     /// Sessionless LTI launch for an embedded tool (login-equivalent, single use).
@@ -435,7 +435,7 @@ extension LearnStore {
 
     /// Canvas media through the server proxy (DASH is joined server-side); saved to a temporary file.
     func workMediaStream(_ url: String, name: String) async throws -> URL {
-        try await api.download("api/media/stream?url=\(LWorkText.uri(url))", as: name)
+        try await api.download("api/media/stream?url=\(LWorkText.uri(url))", as: name, retry: true)
     }
 
     func workMediaThumbnail(_ url: String) async -> UIImage? {

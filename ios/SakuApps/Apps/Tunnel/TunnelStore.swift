@@ -678,7 +678,9 @@ final class TunnelStore: ObservableObject {
         if let device { qi.append(.init(name: "device_id", value: String(device))) }
         if let since { qi.append(.init(name: "since", value: String(Int(since.timeIntervalSince1970 * 1000)))) }
         c.queryItems = qi
-        return try await api.get("api/search" + (qi.isEmpty ? "" : "?" + (c.percentEncodedQuery ?? "")))
+        // URLComponents leaves '+' alone, but servers read a bare '+' in a query as a space
+        let query = (c.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        return try await api.get("api/search" + (qi.isEmpty ? "" : "?" + query))
     }
 
     func trashList() async throws -> TTrash { try await api.get("api/trash") }

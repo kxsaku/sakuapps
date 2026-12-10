@@ -4,6 +4,33 @@ import SwiftUI
 // SQLite booleans arrive as 0/1, so flags use FlexBool. Canvas times are UTC ISO strings;
 // every date is shown and bucketed in Pacific time (LTime).
 
+/// The fallback a `LLenient` string takes when the server sends null, a non-string or nothing at all.
+protocol LLenientDefault { static var fallback: String { get } }
+enum LBlank: LLenientDefault { static var fallback: String { "" } }
+enum LUntitled: LLenientDefault { static var fallback: String { "Untitled" } }
+
+/// A String field that never fails its whole response: null, a missing key or a non-string becomes the
+/// default ("" or "Untitled"). Callers still see a plain String. Missing keys are handled by the
+/// KeyedDecodingContainer overload below (the synthesized decoder calls `decode`, not `decodeIfPresent`).
+@propertyWrapper
+struct LLenient<D: LLenientDefault>: Decodable, Hashable {
+    var wrappedValue: String
+    init(wrappedValue: String) { self.wrappedValue = wrappedValue }
+    init(from d: Decoder) throws {
+        let c = try d.singleValueContainer()
+        if c.decodeNil() { wrappedValue = D.fallback }
+        else if let s = try? c.decode(String.self) { wrappedValue = s }
+        else if let i = try? c.decode(Int.self) { wrappedValue = String(i) }
+        else { wrappedValue = D.fallback }
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decode<D>(_ type: LLenient<D>.Type, forKey key: Key) throws -> LLenient<D> {
+        (try? decodeIfPresent(type, forKey: key)) ?? LLenient<D>(wrappedValue: D.fallback)
+    }
+}
+
 struct FlexInt: Decodable, Hashable {
     let value: Int
     init(from d: Decoder) throws {
@@ -105,7 +132,7 @@ struct LAssignment: Decodable, Identifiable, Hashable {
 
 struct LActivity: Decodable, Identifiable, Hashable {
     let type: String
-    let title: String
+    @LLenient<LUntitled> var title: String
     let course_name: String?
     let course_id: Int?
     let timestamp: String?
@@ -119,7 +146,7 @@ struct LActivity: Decodable, Identifiable, Hashable {
 
 struct LAnnouncement: Decodable, Identifiable, Hashable {
     let id: Int
-    let title: String
+    @LLenient<LUntitled> var title: String
     let message: String?
     let posted_at: String?
     let author_name: String?
@@ -200,7 +227,7 @@ struct LForecast: Decodable {
 struct LCourseGrades: Decodable {
     struct Group: Decodable, Identifiable {
         let id: Int
-        let name: String
+        @LLenient<LUntitled> var name: String
         let weight: Double?
         let earned: Double?
         let possible: Double?
@@ -218,8 +245,8 @@ struct LCourseGrades: Decodable {
 struct LModule: Decodable, Identifiable {
     struct Item: Decodable, Identifiable, Hashable {
         let id: Int
-        let title: String
-        let type: String
+        @LLenient<LUntitled> var title: String
+        @LLenient<LBlank> var type: String
         let html_url: String?
         let external_url: String?
         let content_id: Int?
@@ -236,7 +263,7 @@ struct LModule: Decodable, Identifiable {
 
 struct LDiscussion: Decodable, Identifiable, Hashable {
     let id: Int
-    let title: String
+    @LLenient<LUntitled> var title: String
     let posted_at: String?
     let last_reply_at: String?
     let author_name: String?
@@ -247,7 +274,7 @@ struct LDiscussion: Decodable, Identifiable, Hashable {
 struct LCalendar: Decodable {
     struct Event: Decodable, Identifiable, Hashable {
         let id: Int
-        let title: String
+        @LLenient<LUntitled> var title: String
         let start_at: String?
         let end_at: String?
         let context_code: String?

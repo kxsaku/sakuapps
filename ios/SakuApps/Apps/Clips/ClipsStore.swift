@@ -58,6 +58,10 @@ final class ClipsStore: ObservableObject {
         guard let pw = Keychain.get(Self.passKey) else { gate = .signIn; throw APIError.unauthorized }
         do {
             try await api.raw("POST", "api/auth/login", json: ["password": pw], retry: false)
+        } catch APIError.unauthorized {
+            Keychain.set(nil, for: Self.passKey)
+            gate = .signIn
+            throw APIError.unauthorized
         } catch APIError.server(401, _) {
             Keychain.set(nil, for: Self.passKey)
             gate = .signIn
@@ -71,6 +75,8 @@ final class ClipsStore: ObservableObject {
             Keychain.set(pw, for: Self.passKey)
             opened()
             return nil
+        } catch APIError.unauthorized {
+            return "Wrong password"
         } catch APIError.server(let status, let msg) {
             return status == 401 ? "Wrong password" : msg
         } catch {
@@ -151,7 +157,8 @@ final class ClipsStore: ObservableObject {
             overviewError = nil
             if let a = o.actions {
                 reviewCount = a.review ?? 0
-                postCount = (a.waiting_tap ?? 0) + (a.handoff ?? 0) + (a.submit ?? 0)
+                // postCount comes from the pulse only: it counts post rows, the overview counts clips,
+                // and writing both made the badge flicker.
             }
         } catch is CancellationError {
         } catch {

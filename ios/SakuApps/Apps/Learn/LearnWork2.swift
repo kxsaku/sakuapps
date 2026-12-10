@@ -1223,7 +1223,7 @@ struct LWorkPickers: ViewModifier {
     private func pickers(_ content: Content) -> some View {
         content
             .photosPicker(isPresented: $photos, selection: $picks, maxSelectionCount: 10,
-                          matching: imagesOnly ? .images : .any(of: [.images, .videos]), preferredItemEncoding: .current)
+                          matching: imagesOnly ? .images : .any(of: [.images, .videos]), preferredItemEncoding: .compatible)   // JPEG, not HEIC (Canvas previews)
             .onChange(of: picks) { _, p in
                 guard !p.isEmpty else { return }
                 Task { @MainActor in

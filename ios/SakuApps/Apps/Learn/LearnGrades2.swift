@@ -109,7 +109,7 @@ struct LDashTarget: Decodable {
     }
     struct Group: Decodable, Identifiable {
         let id: Int
-        let name: String
+        @LLenient<LUntitled> var name: String
         let needed_pct: Double?
         let feasibility: String?
         let assignments: [Item]

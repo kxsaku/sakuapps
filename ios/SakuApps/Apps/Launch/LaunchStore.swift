@@ -39,7 +39,21 @@ final class LaunchStore: ObservableObject {
 
     // MARK: sign-in
 
+    /// In-flight start / unlock. The Face ID prompt makes the app inactive then active again while the gate is
+    /// still .checking, and Settings loads three lists at once: each caller joins the one already running
+    /// instead of asking for Face ID again.
+    private var startTask: Task<Void, Never>?
+    private var unlockTask: Task<Void, Error>?
+
     func start() async {
+        if let running = startTask { await running.value; return }
+        let t = Task { await self.runStart() }
+        startTask = t
+        await t.value
+        startTask = nil
+    }
+
+    private func runStart() async {
         gate = .checking
         do {
             let s: LaunchStatus = try await api.get("api/status")
@@ -56,15 +70,34 @@ final class LaunchStore: ObservableObject {
         } catch DeviceKey.Failure.cancelled {
             gate = .locked("Face ID was cancelled.")
         } catch let e as APIError {
-            if case .server(let code, _) = e, code == 403 || code == 404 { gate = .needsLink; return }
+            // Only 404 means the server doesn't know this phone's key. 403 = challenge expired or the signature
+            // didn't verify: stay linked (keep the key) and let Face ID be tried again.
+            if case .server(let code, let msg) = e {
+                if code == 404 { gate = .needsLink; return }
+                if code == 403 { gate = .locked(msg); return }
+            }
             gate = .unreachable(e.localizedDescription)
         } catch {
             gate = .unreachable(error.localizedDescription)
         }
     }
 
-    /// Session cookie from a Face ID signature (what the website's passkey unlock gives).
+    /// Session cookie from a Face ID signature (what the website's passkey unlock gives). Single-flight:
+    /// concurrent callers (several 401s at once) share one Face ID prompt.
     private func unlock() async throws {
+        if let running = unlockTask { try await running.value; return }
+        let t = Task { try await self.performUnlock() }
+        unlockTask = t
+        do {
+            try await t.value
+            unlockTask = nil
+        } catch {
+            unlockTask = nil
+            throw error
+        }
+    }
+
+    private func performUnlock() async throws {
         let sig = try await sign(purpose: "unlock", reason: "Unlock SakuLaunch")
         try await api.raw("POST", "api/device/verify", json: sig, retry: false)
     }
@@ -72,7 +105,9 @@ final class LaunchStore: ObservableObject {
     /// Fresh challenge -> Face ID signature -> request body for /api/device/verify.
     private func sign(purpose: String, reason: String) async throws -> [String: String] {
         guard let kid = keyId else { throw APIError.unauthorized }
-        let c: Challenge = try await api.send("POST", "api/device/challenge", json: ["key_id": kid])
+        // retry: false: a 401 here must not re-enter unlock() (which is waiting on this very call)
+        let reply = try await api.raw("POST", "api/device/challenge", json: ["key_id": kid], retry: false)
+        let c = try api.decodeJSON(reply.0, as: Challenge.self)
         let msg = "sakulaunch:\(purpose):\(c.challenge)".data(using: .utf8)!
         let sig = Demo.isOn ? Data("demo".utf8) : try await DeviceKey.sign(Self.keyName, message: msg, reason: reason)
         return ["key_id": kid, "purpose": purpose, "signature": sig.base64URL]
@@ -86,9 +121,11 @@ final class LaunchStore: ObservableObject {
             return nil
         } catch DeviceKey.Failure.cancelled {
             return "Face ID was cancelled."
-        } catch APIError.server(let code, _) where code == 403 || code == 404 {
+        } catch APIError.server(404, _) {
             gate = .needsLink                          // the server no longer knows this phone's key
             return nil
+        } catch APIError.server(403, let msg) {
+            return msg                                 // expired challenge / bad signature: try Face ID again
         } catch {
             return error.localizedDescription
         }
@@ -212,12 +249,11 @@ final class LaunchStore: ObservableObject {
         phase = .verifying
         defer { phase = .idle }
         do {
-            let body = try await sign(purpose: "dispatch", reason: reason)
-            let t: Ticket = try await api.send("POST", "api/device/verify", json: body)
+            let t = try await dispatchTicket(reason: reason)
             phase = .starting
             var payload: [String: String] = extra
             payload["ticket"] = t.ticket
-            let r: SpawnResult = try await api.send("POST", path, json: payload, timeout: 90)
+            let r = try await postSpawn(path, payload)
             withAnimation(Motion.standard) { lastStarted = r }
             UINotificationFeedbackGenerator().notificationOccurred(r.url == nil ? .warning : .success)
             if r.url == nil {
@@ -239,6 +275,55 @@ final class LaunchStore: ObservableObject {
             await loadSessions()
             return nil
         }
+    }
+
+    /// Face ID signature -> single-use dispatch ticket. A dispatch signature is bound to its challenge, so a
+    /// signed-out 401 can't be retried with the same body: unlock, then sign a fresh challenge and send once more.
+    private func dispatchTicket(reason: String) async throws -> Ticket {
+        let body = try await sign(purpose: "dispatch", reason: reason)
+        do {
+            let reply = try await api.raw("POST", "api/device/verify", json: body, retry: false)
+            return try api.decodeJSON(reply.0, as: Ticket.self)
+        } catch APIError.unauthorized {
+            try await unlock()
+            let again = try await sign(purpose: "dispatch", reason: reason)
+            let reply = try await api.raw("POST", "api/device/verify", json: again, retry: false)
+            return try api.decodeJSON(reply.0, as: Ticket.self)
+        }
+    }
+
+    /// POST a start. Like api.send, except a 500 whose body names a session (the server started it but Claude
+    /// never printed its link) comes back as a result with no url, so it shows as the amber "open it from
+    /// Sessions" warning rather than a red error. The ticket is single-use, so a 401 is not retried here.
+    private func postSpawn(_ path: String, _ payload: [String: String]) async throws -> SpawnResult {
+        var req = URLRequest(url: api.url(path))
+        req.timeoutInterval = 90
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("SakuApps/1 (iPhone)", forHTTPHeaderField: "User-Agent")
+        for (k, v) in api.extraHeaders { req.setValue(v, forHTTPHeaderField: k) }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await api.session.data(for: req)
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
+        } catch let e as URLError {
+            throw APIError.offline(APIClient.describe(e))
+        }
+        guard let http = resp as? HTTPURLResponse else { throw APIError.offline("No reply") }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        if (200..<300).contains(http.statusCode) { return try api.decodeJSON(data, as: SpawnResult.self) }
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let msg = obj?["error"] as? String
+        if http.statusCode == 500, let name = obj?["session"] as? String, !name.isEmpty {
+            let why = (msg ?? "").isEmpty ? "" : " (\(msg ?? ""))"
+            let warning = "\(name) started, but its link is not ready\(why). Open it from Sessions."
+            return SpawnResult(ok: false, session: name, url: nil, warning: warning)
+        }
+        throw APIError.server(status: http.statusCode, message: msg ?? "Error \(http.statusCode)")
     }
 
     func url(for s: TmuxSession) async -> URL? {

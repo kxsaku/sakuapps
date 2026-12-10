@@ -136,11 +136,11 @@ extension MusicStore {
             let owned = (d.alreadyOwned ?? 0) > 0 ? ", \(d.alreadyOwned ?? 0) already owned" : ""
             let pl = d.playlist ?? name
             let msg: String
-            if newOnly && createPlaylist {
-                msg = n > 0 ? "Downloading \(n) new track\(s)\(owned) into playlist \u{201C}\(pl)\u{201D}"
-                            : "Nothing new to download, you already own all \(d.total ?? 0) tracks"
+            if !createPlaylist {
+                msg = n > 0 ? "Adding \(n) new song\(s) to your library\(owned), no playlist created"
+                            : "Nothing new to add, you already own all \(d.total ?? 0) songs"
             } else if newOnly {
-                msg = n > 0 ? "Downloading \(n) new track\(s)\(owned), no playlist created"
+                msg = n > 0 ? "Downloading \(n) new track\(s)\(owned) into playlist \u{201C}\(pl)\u{201D}"
                             : "Nothing new to download, you already own all \(d.total ?? 0) tracks"
             } else {
                 msg = n > 0 ? "Importing \u{201C}\(pl)\u{201D}, downloading \(n) track\(s)\(owned)"

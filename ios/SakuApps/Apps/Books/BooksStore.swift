@@ -57,6 +57,11 @@ final class BooksStore: ObservableObject {
         guard let pin = Keychain.get(Self.pinKey) else { gate = .enterPin; throw APIError.unauthorized }
         do {
             try await api.raw("POST", "api/auth/unlock", json: ["pin": pin], retry: false)
+        } catch APIError.unauthorized {
+            // retry: false turns a 401 into .unauthorized: the saved PIN is stale
+            Keychain.set(nil, for: Self.pinKey)
+            gate = .enterPin
+            throw APIError.unauthorized
         } catch APIError.server(let status, _) where status == 401 || status == 400 {
             Keychain.set(nil, for: Self.pinKey)
             gate = .enterPin
@@ -70,6 +75,8 @@ final class BooksStore: ObservableObject {
             Keychain.set(pin, for: Self.pinKey)
             await opened()
             return nil
+        } catch APIError.unauthorized {
+            return "Wrong PIN"                      // retry: false turns a 401 into .unauthorized
         } catch APIError.server(let status, let msg) {
             return status == 401 ? "Wrong PIN" : msg
         } catch {
@@ -178,7 +185,7 @@ final class BooksStore: ObservableObject {
     func cancel(_ t: BTask) async {
         struct R: Decodable { let success: Bool }
         do {
-            let r: R = try await api.send("DELETE", "api/download/\(t.id)/cancel")
+            let r: R = try await api.send("DELETE", "api/download/\(Self.pathSafe(t.id))/cancel")
             toaster.show(r.success ? "Cancelled" : "Couldn't cancel it", tone: r.success ? .ok : .bad)
             await refreshTasks()
         } catch { report(error) }
@@ -187,10 +194,18 @@ final class BooksStore: ObservableObject {
     func retry(_ t: BTask) async {
         struct R: Decodable { let success: Bool }
         do {
-            let r: R = try await api.send("POST", "api/download/\(t.id)/retry")
+            let r: R = try await api.send("POST", "api/download/\(Self.pathSafe(t.id))/retry")
             toaster.show(r.success ? "Trying again" : "Couldn't retry it", tone: r.success ? .ok : .bad)
             await refreshTasks()
         } catch { report(error) }
+    }
+
+    /// One path segment: anything but unreserved characters is percent-encoded (a '/', '?' or '#' in an id
+    /// would otherwise change the route).
+    static func pathSafe(_ s: String) -> String {
+        var ok = CharacterSet.alphanumerics
+        ok.insert(charactersIn: "-._~")
+        return s.addingPercentEncoding(withAllowedCharacters: ok) ?? s
     }
 
     /// Shelfmark cover URLs look like /api/covers/<id>?url=...; SakuBooks proxies them under /api/covers/shelfmark/.
@@ -341,6 +356,8 @@ final class BooksStore: ObservableObject {
             var s = pending(); s.remove(chapter); setPending(s)
         } catch APIError.server(409, _) {
             var s = pending(); s.remove(chapter); setPending(s)   // a newer spot from elsewhere wins
+        } catch APIError.server(let status, _) where (400..<500).contains(status) && status != 401 {
+            var s = pending(); s.remove(chapter); setPending(s)   // the server refused this save; resending can't fix it
         } catch {
             var s = pending(); s.insert(chapter); setPending(s)
         }

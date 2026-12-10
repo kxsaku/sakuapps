@@ -86,8 +86,18 @@ struct LHumanizerScreen: View {
     ]
     private static let phaseOrder = ["stealthwriter", "detecting", "rewriting"]
 
+    /// The server (humanizer.py) reports its Claude rewrite passes as "humanizing". The one exception is the
+    /// phase-1 fallback when StealthWriter is down, which still belongs to step 1.
+    private var currentPhase: String {
+        let raw = job?.phase ?? "stealthwriter"
+        guard raw == "humanizing" else { return raw }
+        let detail = job?.phaseDetail ?? ""
+        if detail.contains("StealthWriter unavailable") || detail.contains("(fallback)") { return "stealthwriter" }
+        return "rewriting"
+    }
+
     private var phaseRows: [LWriterPhaseRow] {
-        let cur = job?.phase ?? "stealthwriter"
+        let cur = currentPhase
         let idx = Self.phaseOrder.firstIndex(of: cur) ?? -1
         return Self.phaseOrder.enumerated().map { pair -> LWriterPhaseRow in
             let i = pair.offset, p = pair.element
@@ -101,9 +111,6 @@ struct LHumanizerScreen: View {
     private var processingView: some View {
         VStack(alignment: .leading, spacing: Space.m) {
             Card { LWriterPhaseList(rows: phaseRows) }
-            if let j = job, j.captchaNeeded {
-                LWriterCaptchaCard(url: store.writerCaptchaURL, detector: j.captchaDetector)
-            }
             logSection
         }
     }
@@ -311,6 +318,7 @@ struct LHumanizerScreen: View {
         }
         do {
             try await store.humanizerRegenerate()
+            await fetchStatus()                 // pick up the new job's id and phase right away
         } catch {
             store.toaster.show(Self.message(error, "Failed to regenerate"), tone: .bad)
             await fetchStatus()

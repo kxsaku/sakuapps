@@ -141,7 +141,7 @@ struct ReviewList: View {
         do {
             if resolved {
                 var all: [MReviewItem] = []
-                for s in ["replaced", "kept", "removed"] { all += try await store.reviews(s).items }
+                for s in ["replaced", "kept", "removed", "superseded"] { all += try await store.reviews(s).items }
                 list = all.sorted { ($0.resolved_at ?? 0) > ($1.resolved_at ?? 0) }
             } else {
                 let r = try await store.reviews("open")
@@ -163,11 +163,15 @@ struct ReviewList: View {
             }
             Spacer(minLength: Space.s)
             if resolved {
-                Pill(text: (it.status ?? "").capitalized, tone: it.status == "removed" ? .bad : .ok)
-                Button("Reopen") {
-                    Task { try? await store.reviewAction(it.id, "reopen"); await load(); await store.loadReviewCount() }
+                // superseded = the server closed it because a newer download of the same song got its own review
+                Pill(text: it.status == "superseded" ? "Replaced by a newer copy" : (it.status ?? "").capitalized,
+                     tone: it.status == "removed" ? .bad : .ok)
+                if it.status != "superseded" {
+                    Button("Reopen") {
+                        Task { try? await store.reviewAction(it.id, "reopen"); await load(); await store.loadReviewCount() }
+                    }
+                    .buttonStyle(SecondaryButtonStyle(compact: true))
                 }
-                .buttonStyle(SecondaryButtonStyle(compact: true))
             } else {
                 Pill(text: it.kind == "clean-cut" ? "Clean edit kept" : it.kind == "wrong-audio" ? "Wrong audio" : "Unverified",
                      tone: it.kind == "clean-cut" || it.kind == "wrong-audio" ? .bad : .warn)

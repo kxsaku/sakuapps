@@ -400,7 +400,7 @@ extension LearnStore {
         body.append(data)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
         let (out, _) = try await api.body("POST", wPath(aid, "upload"), data: body,
-                                          contentType: "multipart/form-data; boundary=\(boundary)", timeout: 180)
+                                          contentType: "multipart/form-data; boundary=\(boundary)", timeout: 180, retry: true)
         let o = LWriterJSON.object(out)
         guard LWriterJSON.bool(o["ok"]) else {
             throw APIError.server(status: 500, message: LWriterJSON.text(o["error"]) ?? "Upload failed")

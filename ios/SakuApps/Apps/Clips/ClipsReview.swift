@@ -160,7 +160,7 @@ struct ClipsReviewCard: View {
         let s = c.scores ?? .null
         let items: [(String, String)] = [("overall", s["overall"].string ?? "-"), ("hook", s["hook"].string ?? "-"),
                                          ("clarity", s["clarity"].string ?? "-"), ("payoff", s["payoff"].string ?? "-")]
-            + (c.keep_score.map { [("fits your taste", ClipsNum.s($0))] } ?? [])
+            + (c.keep_score?.value.map { [("fits your taste", ClipsNum.s($0))] } ?? [])
         return FlowLayout(spacing: 10) {
             ForEach(items.indices, id: \.self) { i in
                 HStack(spacing: 4) {

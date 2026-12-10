@@ -37,6 +37,7 @@ enum ClipsColors {
         case "creators": return Color(hex: 0xC792EA)
         case "streamers": return Color(hex: 0x25F4EE)
         case "podcast", "podcasts": return Color(hex: 0xA59A93)
+        case "world": return Color(hex: 0x5FC7B8)
         default: return Color(hex: 0x6F6560)
         }
     }

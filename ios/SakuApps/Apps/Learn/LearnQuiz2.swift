@@ -561,7 +561,7 @@ private struct LQuizHintBox: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        if let s = h.sources, !s.isEmpty {
+                        if let s = h.sources?.items, !s.isEmpty {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Sources").font(Type_.micro).foregroundStyle(Palette.text3)
                                 ForEach(s.indices, id: \.self) { i in
@@ -981,7 +981,7 @@ private struct LQuizResultCard: View {
             if let why = r.reasoning, !why.isEmpty {
                 Text(why).font(Type_.caption).foregroundStyle(Palette.text3).fixedSize(horizontal: false, vertical: true)
             }
-            if let s = r.sources, !s.isEmpty {
+            if let s = r.sources?.items, !s.isEmpty {
                 Text("Sources: " + s.map { $0.value }.joined(separator: ", "))
                     .font(Type_.caption).foregroundStyle(Palette.info).fixedSize(horizontal: false, vertical: true)
             }
@@ -1223,6 +1223,11 @@ final class LQuizJobsModel: ObservableObject {
         }
     }
 
+    /// Jobs resumed at launch are named before the dashboard has loaded; look the name up again once it has.
+    func displayTitle(_ j: LQuizTracked) -> String {
+        j.quiz_title == "Quiz \(j.quiz_id)" ? title(for: j.quiz_id) : j.quiz_title
+    }
+
     private func title(for quiz: Int) -> String {
         let all = (store.dashboard?.grouped_upcoming.values.flatMap { $0 } ?? []) + store.missingItems
         return all.first { $0.quiz_id == quiz }?.name ?? "Quiz \(quiz)"
@@ -1235,7 +1240,11 @@ final class LQuizJobsModel: ObservableObject {
                 let d = try await store.quizJob(j.job_id)
                 next[j.job_id] = d
                 let st = d.state ?? "running"
-                if let p = prev[j.job_id], p != st, st == "done" || st == "error" {
+                if let p = prev[j.job_id], p != st, st == "incomplete" {
+                    // The server stopped without submitting (unanswered questions); the attempt stays open.
+                    store.toaster.show("Quiz left unsubmitted: \(displayTitle(j)). The attempt is still open on Canvas.",
+                                       tone: .warn, seconds: 9)
+                } else if let p = prev[j.job_id], p != st, st == "done" || st == "error" {
                     let ok = st == "done"
                     store.toaster.show("\(ok ? "Quiz complete" : "Quiz failed"): \(j.quiz_title): \(d.message ?? st)",
                                        tone: ok ? .ok : .bad, seconds: 7)
@@ -1345,7 +1354,7 @@ struct LQuizJobsWidget: View {
     private var rows: some View {
         VStack(spacing: 0) {
             ForEach(m.tracked, id: \.job_id) { j in
-                LQuizJobRow(job: j, d: m.data[j.job_id], expanded: m.expanded.contains(j.job_id),
+                LQuizJobRow(job: j, title: m.displayTitle(j), d: m.data[j.job_id], expanded: m.expanded.contains(j.job_id),
                             toggle: { m.toggle(j.job_id) }, dismiss: { Task { await m.dismiss(j.job_id) } })
                 Rectangle().fill(Palette.line).frame(height: 1)
             }
@@ -1355,6 +1364,7 @@ struct LQuizJobsWidget: View {
 
 private struct LQuizJobRow: View {
     let job: LQuizTracked
+    let title: String
     let d: LQuizJob?
     let expanded: Bool
     let toggle: () -> Void
@@ -1364,19 +1374,20 @@ private struct LQuizJobRow: View {
     var body: some View {
         let state = d?.state ?? "running"
         let running = state == "running", done = state == "done", failed = state == "error"
+        let incomplete = state == "incomplete"
         let answered = d?.answered ?? []
         let cur = d?.current_question ?? 0
         let total = d?.total_questions ?? (answered.compactMap { $0.n }.max() ?? 0)
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .top, spacing: Space.s) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(job.quiz_title).font(Type_.caption.weight(.semibold)).foregroundStyle(Palette.text).lineLimit(1)
+                    Text(title).font(Type_.caption.weight(.semibold)).foregroundStyle(Palette.text).lineLimit(1)
                     Text(d?.message ?? (running ? "Starting..." : state)).font(Type_.micro.weight(.regular))
                         .foregroundStyle(Palette.text3).lineLimit(2)
                 }
                 Spacer(minLength: Space.xs)
-                Pill(text: (done ? "done" : (failed ? "error" : (d?.phase ?? "running"))).uppercased(),
-                     tone: done ? .ok : (failed ? .bad : .info))
+                Pill(text: (done ? "done" : (failed ? "error" : (incomplete ? "not submitted" : (d?.phase ?? "running")))).uppercased(),
+                     tone: done ? .ok : (failed ? .bad : (incomplete ? .warn : .info)))
             }
             if running && cur > 0 {
                 VStack(alignment: .leading, spacing: 3) {

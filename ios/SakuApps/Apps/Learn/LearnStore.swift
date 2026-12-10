@@ -58,10 +58,16 @@ final class LearnStore: ObservableObject {
         guard let pin = Keychain.get(Self.pinKey) else { gate = .enterPin; throw APIError.unauthorized }
         do {
             try await api.raw("POST", "api/auth/unlock", json: ["pin": pin], retry: false)
-        } catch APIError.server(let status, _) where status == 401 || status == 400 {
-            Keychain.set(nil, for: Self.pinKey)
-            gate = .enterPin
-            throw APIError.unauthorized
+        } catch let e as APIError {
+            // With retry: false the client reports a 401 (wrong PIN) as .unauthorized; 400 = no PIN set.
+            switch e {
+            case .unauthorized, .server(400, _), .server(401, _):
+                Keychain.set(nil, for: Self.pinKey)
+                gate = .enterPin
+                throw APIError.unauthorized
+            default:
+                throw e
+            }
         }
     }
 
@@ -71,6 +77,8 @@ final class LearnStore: ObservableObject {
             Keychain.set(pin, for: Self.pinKey)
             await opened()
             return nil
+        } catch APIError.unauthorized {
+            return "Wrong PIN"                      // 401 arrives as .unauthorized because retry is off
         } catch APIError.server(let status, let msg) {
             return status == 401 ? "Wrong PIN" : msg
         } catch {
@@ -214,7 +222,11 @@ final class LearnStore: ObservableObject {
     }
 
     var missingItems: [LAssignment] { dashboard?.missing ?? [] }
-    var lockedItems: [LAssignment] { dashboard?.grouped_upcoming["locked"] ?? [] }
+    /// The server can list the same assignment twice; keep the first of each id.
+    var lockedItems: [LAssignment] {
+        var seen = Set<Int>()
+        return (dashboard?.grouped_upcoming["locked"] ?? []).filter { seen.insert($0.id).inserted }
+    }
     func count(_ key: String) -> Int { dashboard?.grouped_upcoming[key]?.count ?? 0 }
     var tokenExpired: Bool { sync?.token_status == "expired" }
 }

@@ -76,10 +76,12 @@ final class APIClient {
         return (data, http)
     }
 
-    /// A request with a raw body (uploads). Same error handling as `raw`, no 401 retry.
+    /// A request with a raw body (uploads). Same error handling as `raw`. `retry: true` opts in to `raw`'s one-time
+    /// 401 reauth + retry; it is off by default so apps that never asked for it behave exactly as before.
     @discardableResult
     func body(_ method: String, _ path: String, data: Data, contentType: String,
-              headers: [String: String] = [:], timeout: TimeInterval = 120) async throws -> (Data, HTTPURLResponse) {
+              headers: [String: String] = [:], timeout: TimeInterval = 120,
+              retry: Bool = false) async throws -> (Data, HTTPURLResponse) {
         var req = URLRequest(url: url(path))
         req.timeoutInterval = timeout
         req.httpMethod = method
@@ -96,7 +98,14 @@ final class APIClient {
             throw APIError.offline(Self.describe(e))
         }
         guard let http = resp as? HTTPURLResponse else { throw APIError.offline("No reply") }
-        if http.statusCode == 401 { throw APIError.unauthorized }
+        if http.statusCode == 401 {
+            if retry, let reauth {
+                try await reauth()
+                return try await body(method, path, data: data, contentType: contentType, headers: headers,
+                                      timeout: timeout, retry: false)
+            }
+            throw APIError.unauthorized
+        }
         guard (200..<300).contains(http.statusCode) else {
             let msg = (try? JSONSerialization.jsonObject(with: out) as? [String: Any])?["error"] as? String
             throw APIError.server(status: http.statusCode, message: msg ?? "Error \(http.statusCode)")
@@ -104,8 +113,9 @@ final class APIClient {
         return (out, http)
     }
 
-    /// GET a file to a temporary location (for viewing, sharing and saving originals).
-    func download(_ path: String, as name: String, timeout: TimeInterval = 300) async throws -> URL {
+    /// GET a file to a temporary location (for viewing, sharing and saving originals). `retry: true` opts in to
+    /// `raw`'s one-time 401 reauth + retry (off by default, so other apps behave exactly as before).
+    func download(_ path: String, as name: String, timeout: TimeInterval = 300, retry: Bool = false) async throws -> URL {
         var req = URLRequest(url: url(path))
         req.timeoutInterval = timeout
         req.setValue("SakuApps/1 (iPhone)", forHTTPHeaderField: "User-Agent")
@@ -114,7 +124,14 @@ final class APIClient {
         catch let e as URLError where e.code == .cancelled { throw CancellationError() }
         catch let e as URLError { throw APIError.offline(Self.describe(e)) }
         guard let http = resp as? HTTPURLResponse else { throw APIError.offline("No reply") }
-        if http.statusCode == 401 { throw APIError.unauthorized }
+        if http.statusCode == 401 {
+            try? FileManager.default.removeItem(at: tmp)
+            if retry, let reauth {
+                try await reauth()
+                return try await download(path, as: name, timeout: timeout, retry: false)
+            }
+            throw APIError.unauthorized
+        }
         guard (200..<300).contains(http.statusCode) else { throw APIError.server(status: http.statusCode, message: "Error \(http.statusCode)") }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

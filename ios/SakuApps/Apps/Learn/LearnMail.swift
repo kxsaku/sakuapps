@@ -152,7 +152,7 @@ extension LearnStore {
         body.append(data)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         let (out, _) = try await api.body("POST", "api/inbox/upload", data: body,
-                                          contentType: "multipart/form-data; boundary=\(boundary)", timeout: 180)
+                                          contentType: "multipart/form-data; boundary=\(boundary)", timeout: 180, retry: true)
         return try api.decodeJSON(out, as: LMailUpload.self)
     }
 
@@ -382,7 +382,7 @@ struct LMailAttachMenu: View {
         }
         .disabled(uploading)
         .photosPicker(isPresented: $photosOpen, selection: $picks, maxSelectionCount: 10,
-                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .compatible)
         .onChange(of: picks) { _, p in load(p) }
         .fileImporter(isPresented: $filesOpen, allowedContentTypes: [.item], allowsMultipleSelection: true) { r in
             if case .success(let urls) = r { picked(urls.compactMap { LMailPickedFile.copyScoped($0) }) }

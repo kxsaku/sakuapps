@@ -276,6 +276,7 @@ struct LDashAutoCompleteSheet: View {
     @State private var error: String?
     @State private var starting = false
     @State private var finished = false
+    @State private var ended = false               // the server lost the run (restart); nothing left to poll
     @Environment(\.dismiss) private var dismiss
 
     private let colors = [Color(hex: 0xA59BF0), Palette.info]
@@ -345,7 +346,17 @@ struct LDashAutoCompleteSheet: View {
 
     private func poll() async {
         while !Task.isCancelled && stage == .progress {
-            if let s = try? await store.ldashReadingsStatus(), !s.isNone {
+            if let s = try? await store.ldashReadingsStatus() {
+                if s.isNone {
+                    // The server registers a run before /start answers, so "none" here means it forgot the run
+                    // (runs live in memory; a restart drops them).
+                    withAnimation(Motion.standard) {
+                        error = "Run ended (the server restarted)."
+                        ended = true
+                        stage = .summary
+                    }
+                    return
+                }
                 withAnimation(Motion.standard) { status = s }
                 if s.isDone { withAnimation(Motion.standard) { stage = .summary }; return }
             }
@@ -426,8 +437,10 @@ struct LDashAutoCompleteSheet: View {
 
     @ViewBuilder private var summaryView: some View {
         if let s = status {
-            LDashSummaryCard(title: s.isCancelled ? "Cancelled" : "Complete", status: s)
+            LDashSummaryCard(title: ended ? "Run ended" : (s.isCancelled ? "Cancelled" : "Complete"), status: s)
             LDashFailedList(items: s.rows)
+            LDashGradientButton(title: "Done", colors: colors) { dismiss() }
+        } else if ended {
             LDashGradientButton(title: "Done", colors: colors) { dismiss() }
         }
     }
@@ -450,6 +463,7 @@ struct LDashTestOutQueueSheet: View {
     @State private var starting = false
     @State private var cancelling = false
     @State private var finished = false
+    @State private var ended = false               // the server lost the queue (restart); nothing left to poll
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -519,9 +533,20 @@ struct LDashTestOutQueueSheet: View {
         while !Task.isCancelled && stage == .progress {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled, stage == .progress, !cancelling else { return }
-            if let s = try? await store.ldashQueueStatus(id) {
+            do {
+                let s = try await store.ldashQueueStatus(id)
                 withAnimation(Motion.standard) { status = s }
                 if s.isDone { withAnimation(Motion.standard) { stage = .summary }; return }
+            } catch APIError.server(404, _) {
+                // Queues live in the server's memory; 404 = it restarted and the queue is gone.
+                withAnimation(Motion.standard) {
+                    error = "Run ended (the server restarted)."
+                    ended = true
+                    stage = .summary
+                }
+                return
+            } catch {
+                // a blip; try again on the next tick
             }
         }
     }
@@ -603,7 +628,7 @@ struct LDashTestOutQueueSheet: View {
 
     @ViewBuilder private var summaryView: some View {
         if let s = status {
-            LDashSummaryCard(title: s.isCancelled ? "Cancelled" : "Queue Complete", status: s)
+            LDashSummaryCard(title: ended ? "Run ended" : (s.isCancelled ? "Cancelled" : "Queue Complete"), status: s)
             let done = s.rows.filter { $0.status == "completed" }
             if done.contains(where: { $0.score != nil }) {
                 LDashList {
@@ -622,6 +647,8 @@ struct LDashTestOutQueueSheet: View {
                 }
             }
             LDashFailedList(items: s.rows)
+            LDashGradientButton(title: "Done", colors: colors) { dismiss() }
+        } else if ended {
             LDashGradientButton(title: "Done", colors: colors) { dismiss() }
         }
     }

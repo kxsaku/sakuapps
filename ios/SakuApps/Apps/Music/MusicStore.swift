@@ -68,6 +68,11 @@ final class MusicStore: ObservableObject {
         guard let pin = Keychain.get(Self.pinKey) else { gate = .enterPin; throw APIError.unauthorized }
         do {
             try await api.raw("POST", "api/auth/unlock", json: ["pin": pin], retry: false)
+        } catch APIError.unauthorized {
+            // retry: false turns a 401 into .unauthorized: the saved PIN is stale
+            Keychain.set(nil, for: Self.pinKey)
+            gate = .enterPin
+            throw APIError.unauthorized
         } catch APIError.server(let status, _) where status == 401 || status == 400 {
             Keychain.set(nil, for: Self.pinKey)
             gate = .enterPin
@@ -81,6 +86,8 @@ final class MusicStore: ObservableObject {
             Keychain.set(pin, for: Self.pinKey)
             await opened()
             return nil
+        } catch APIError.unauthorized {
+            return "Wrong PIN"                      // retry: false turns a 401 into .unauthorized
         } catch APIError.server(let status, let msg) {
             return status == 401 ? "Wrong PIN" : msg
         } catch {
@@ -96,7 +103,7 @@ final class MusicStore: ObservableObject {
     // MARK: finding music
 
     func search(_ q: String) async throws -> (MSearch, MGenre?) {
-        let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
+        let enc = Self.enc(q)                       // strict: & = + must not leak into the query
         async let s: MSearch = api.get("api/spotify/search?q=\(enc)&type=track,album,artist&limit=20")
         let genre: MGenre? = try? await api.get("api/genre/detect?q=\(enc)&limit=20")
         return (try await s, genre)
@@ -113,7 +120,16 @@ final class MusicStore: ObservableObject {
         if let t: [MArtistMark] = try? await api.get("api/tracked-artists") { tracked = t }
         if let b: [MArtistMark] = try? await api.get("api/blocked-artists") { blocked = b }
     }
-    func isTracked(_ id: String) -> Bool { tracked.contains { $0.artist_id == id } }
+    /// Tracked ids can be bare Deezer digits ('13631667'); the artist page wants 'dz_artist_13631667'
+    /// (same rule as MArtistRef.routeId).
+    static func artistRouteId(_ id: String) -> String { Int(id) != nil ? "dz_artist_\(id)" : id }
+    static func bareArtistId(_ id: String) -> String {
+        id.hasPrefix("dz_artist_") ? String(id.dropFirst("dz_artist_".count)) : id
+    }
+    func isTracked(_ id: String) -> Bool {
+        let want = Self.bareArtistId(id)
+        return tracked.contains { Self.bareArtistId($0.artist_id) == want }
+    }
     func isBlocked(_ id: String) -> Bool { blocked.contains { $0.artist_id == id } }
 
     func setTracked(_ a: MArtist, _ on: Bool) async {

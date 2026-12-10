@@ -663,7 +663,7 @@ struct TunnelSettings: View {
             Divider().overlay(Palette.line)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Notifications").font(Type_.body).foregroundStyle(Palette.text)
-                Text("SakuTunnel notifies through the website (web push). Turn them on there, in Settings; this app can't receive web push.")
+                Text("When a message arrives from another device, SakuTunnel notifies this phone through the SakuApps notification channel. Messages you send from this iPhone don't notify. A muted chat stays silent.")
                     .font(Type_.caption).foregroundStyle(Palette.text3)
                     .fixedSize(horizontal: false, vertical: true)
             }

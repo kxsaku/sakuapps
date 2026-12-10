@@ -3,6 +3,17 @@ import Foundation
 // SakuClips wire types. Times are UNIX seconds (floats). Some SQL booleans arrive as 0/1, so flags use FlexBool.
 // Shapes that vary a lot (settings, Studio pitch/meta, QA reports, Idea results) use CJ, a plain JSON value.
 
+/// A number the server may send as int, float or numeric string; anything else decodes as nil value.
+struct FlexDouble: Decodable, Hashable {
+    let value: Double?
+    init(from d: Decoder) throws {
+        let c = try d.singleValueContainer()
+        if let v = try? c.decode(Double.self) { value = v }
+        else if let s = try? c.decode(String.self) { value = Double(s) }
+        else { value = nil }
+    }
+}
+
 struct FlexBool: Decodable, Hashable {
     let value: Bool
     init(from d: Decoder) throws {
@@ -186,7 +197,7 @@ struct CClip: Decodable, Identifiable, Hashable {
     let source_url: String?
     let reason: String?
     let keep_note: String?
-    let keep_score: Double?
+    let keep_score: FlexDouble?
     let posts: [CPostRef]?
     let clip_type: String?
     let variant: String?

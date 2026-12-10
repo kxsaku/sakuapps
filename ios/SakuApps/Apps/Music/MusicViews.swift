@@ -906,7 +906,7 @@ struct TrackedArtists: View {
             Section {
                 if store.tracked.isEmpty { Text("No tracked artists yet. Open any artist and tap Track artist to track them.").foregroundStyle(Palette.text3) }
                 ForEach(store.tracked) { a in
-                    NavigationLink(value: MusicRoute.artist(a.artist_id)) {
+                    NavigationLink(value: MusicRoute.artist(MusicStore.artistRouteId(a.artist_id))) {
                         HStack(spacing: Space.m) {
                             Artwork(url: a.image_url.flatMap(URL.init(string:)), size: 40, round: true)
                             Text(a.name ?? a.artist_id).foregroundStyle(Palette.text)

@@ -10,7 +10,7 @@ struct DaySheet: View {
 
     @State private var status: DayStatus = .work
     @State private var hours: Double = 8
-    @State private var start: Date = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: Date())!
+    @State private var startMin: Int = 8 * 60          // minutes after midnight, always on a quarter hour
     @State private var note = ""
     @State private var busy = false
     @State private var confirmReset = false
@@ -32,11 +32,18 @@ struct DaySheet: View {
                             HStack {
                                 Text("Start").font(Type_.body).foregroundStyle(Palette.text)
                                 Spacer()
-                                DatePicker("", selection: $start, displayedComponents: .hourAndMinute)
-                                    .labelsHidden()
-                                    .environment(\.locale, Locale(identifier: "en_GB"))
+                                // Quarter-hour steps only: the server refuses any other start, so what is shown is what is saved.
+                                Picker("Start", selection: $startMin) {
+                                    ForEach(Self.quarterHours, id: \.self) { m in
+                                        Text(Self.hm(m)).tag(m)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                .labelsHidden()
+                                .tint(Palette.text)
                             }
-                            Text("Ends \(endText) on UKG").font(Type_.caption).foregroundStyle(Palette.text3)
+                            Text(valid ? "Ends \(endText) on UKG" : "Start plus hours runs past midnight")
+                                .font(Type_.caption).foregroundStyle(valid ? Palette.text3 : Palette.bad)
                         }
                         Divider().overlay(Palette.line)
                         TextField("", text: $note, prompt: Text("Note (optional, used as the UKG late comment)").foregroundColor(Palette.text3),
@@ -225,15 +232,11 @@ struct DaySheet: View {
     /// The day as the store has it now (live during runs), else the snapshot the sheet opened with.
     private var live: Day? { day.map { store.day($0.date) ?? $0 } }
 
-    private var startHM: String {
-        let c = Calendar.current.dateComponents([.hour, .minute], from: start)
-        let m = ((c.minute ?? 0) / 15) * 15
-        return String(format: "%02d:%02d", c.hour ?? 8, m)
-    }
-    private var endMinutes: Int {
-        let p = startHM.split(separator: ":").compactMap { Int($0) }
-        return p[0] * 60 + p[1] + Int(hours * 60)
-    }
+    static let quarterHours: [Int] = Array(stride(from: 0, to: 24 * 60, by: 15))
+    static func hm(_ m: Int) -> String { String(format: "%02d:%02d", m / 60, m % 60) }
+
+    private var startHM: String { Self.hm(startMin) }
+    private var endMinutes: Int { startMin + Int(hours * 60) }
     private var endText: String { String(format: "%02d:%02d", endMinutes / 60, endMinutes % 60) }
     private var valid: Bool { !status.hasHours || endMinutes <= 24 * 60 }
 
@@ -242,8 +245,25 @@ struct DaySheet: View {
         guard status.hasHours, let m = store.month else { return nil }
         let dates = day.map { [$0.date] } ?? store.selected.sorted()
         guard day != nil, let d = dates.first, d < m.today else { return nil }
+        // Mirrors backend/catchup.py maybe_start: > 31 days back is refused; Holiday hours go to UKG only.
+        if let back = Self.daysBetween(d, m.today), back > 31 {
+            return "This day is more than 31 days back, so saving won't enter it on the sites. Enter it on UKG and Deltek yourself."
+        }
         if m.paused { return "Runs are paused, so saving won't enter anything until you resume." }
+        if status == .holac {
+            return "This day is in the past. Saving enters it on UKG (Holiday hours; Deltek stays 0) about a minute later."
+        }
         return "This day is in the past. Saving enters it on UKG and Deltek about a minute later."
+    }
+
+    private static func daysBetween(_ from: String, _ to: String) -> Int? {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd"
+        guard let a = f.date(from: String(from.prefix(10))), let b = f.date(from: String(to.prefix(10))) else { return nil }
+        return Int((b.timeIntervalSince(a) / 86_400).rounded())
     }
 
     private func step(_ d: Double) {
@@ -265,7 +285,9 @@ struct DaySheet: View {
         }
         hours = src.hours ?? 8
         let hm = (src.start ?? store.month?.default_start ?? "08:00").split(separator: ":").compactMap { Int($0) }
-        if hm.count == 2 { start = Calendar.current.date(bySettingHour: hm[0], minute: hm[1], second: 0, of: Date()) ?? start }
+        if hm.count == 2, (0..<24).contains(hm[0]), (0..<60).contains(hm[1]) {
+            startMin = hm[0] * 60 + (hm[1] / 15) * 15     // snap to a quarter hour so it matches a picker row
+        }
     }
 
     private func save() {

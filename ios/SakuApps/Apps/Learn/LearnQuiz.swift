@@ -21,7 +21,28 @@ struct LQuizText: Decodable, Hashable {
         else if let i = try? c.decode(Int.self) { value = String(i) }
         else if let f = try? c.decode(Double.self) { value = LFmt.num(f) }
         else if let b = try? c.decode(Bool.self) { value = b ? "true" : "false" }
+        else if let a = try? c.decode([LQuizText].self) {
+            // multiple-answer questions: a list of picks
+            value = a.map { $0.value }.filter { !$0.isEmpty }.joined(separator: ", ")
+        } else if let m = try? c.decode([String: LQuizText].self) {
+            // fill-in / dropdown / matching questions: {"blank": "answer"}
+            let keys = m.keys.sorted()
+            value = keys.map { k in "\(k): \(m[k]?.value ?? "")" }.joined(separator: "; ")
+        }
         else { value = "" }
+    }
+}
+
+/// A list of JSON scalars that may also arrive as one bare value (or something unusable). Never fails.
+struct LQuizTextList: Decodable, Hashable {
+    let items: [LQuizText]
+    init(_ items: [LQuizText]) { self.items = items }
+    init(from d: Decoder) throws {
+        let c = try d.singleValueContainer()
+        if c.decodeNil() { items = [] }
+        else if let a = try? c.decode([LQuizText].self) { items = a.filter { !$0.value.isEmpty } }
+        else if let one = try? c.decode(LQuizText.self) { items = one.value.isEmpty ? [] : [one] }
+        else { items = [] }
     }
 }
 
@@ -271,7 +292,7 @@ struct LQuizHint: Decodable {
     let suggested_answer: LQuizText?
     let confidence: LQuizNum?
     let reasoning: String?
-    let sources: [LQuizText]?
+    let sources: LQuizTextList?
 }
 
 enum LQuizHintState {
@@ -292,7 +313,7 @@ struct LQuizResult: Decodable, Hashable {
     let confidence: LQuizNum?
     let reasoning: String?
     let web_verified: FlexBool?
-    let sources: [LQuizText]?
+    let sources: LQuizTextList?
     let skipped: FlexBool?
     let answered: FlexBool?
     let needs_manual: FlexBool?
@@ -308,6 +329,7 @@ struct LQuizEvent: Decodable {
     let message: String?
     let total: Int?
     let question: Int?
+    let question_type: String?
     let text: String?
     let confidence: LQuizNum?
     let web_verified: FlexBool?
@@ -509,7 +531,9 @@ extension LearnStore {
     func quizAutoComplete(course: Int, quiz: Int, body: [String: Any], onEvent: (LQuizEvent) -> Void) async throws {
         var req = URLRequest(url: api.url("api/courses/\(course)/quizzes/\(quiz)/auto-complete"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 600            // idle limit between events; one AI answer can take a while
+        // Idle limit between bytes, not a total limit. The server's browser path can stay silent for more than
+        // 10 minutes (page loads, human-pace answering), so this is generous.
+        req.timeoutInterval = 3600
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.setValue("SakuApps/1 (iPhone)", forHTTPHeaderField: "User-Agent")
@@ -517,6 +541,7 @@ extension LearnStore {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         var reauthed = false
+        var streaming = false                // true once the server accepted the run and events are flowing
         let decoder = JSONDecoder()
         while true {
             do {
@@ -536,6 +561,7 @@ extension LearnStore {
                     let msg = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
                     throw APIError.server(status: http.statusCode, message: msg ?? "Error \(http.statusCode)")
                 }
+                streaming = true
                 for try await line in bytes.lines {
                     guard line.hasPrefix("data: ") else { continue }
                     guard let d = String(line.dropFirst(6)).data(using: .utf8),
@@ -546,6 +572,11 @@ extension LearnStore {
             } catch let e as URLError where e.code == .cancelled {
                 throw CancellationError()
             } catch let e as URLError {
+                if streaming {
+                    // The run lives on the server, not in this connection: losing the stream does not stop it.
+                    throw APIError.offline("Lost the connection to the run. The run may still be going on the server. "
+                                           + "Check Canvas before trying again.")
+                }
                 throw APIError.offline(APIClient.describe(e))
             }
         }
@@ -1117,6 +1148,9 @@ enum LearnDemoQuiz {
         let picks = ["13.7", "True", "Sample size, Confidence level, Sample standard deviation", "2", "μ (mu)",
                      "z95: 1.96, z99: 2.576", "Standard error → spread; Margin of error → half width; Confidence level → long-run share",
                      "moe: shrinks, width: gets wider", "If we repeated the sampling many times, about 95% of the intervals built this way would contain the true mean."]
+        let types = ["multiple_choice_question", "true_false_question", "multiple_answers_question", "numerical_question",
+                     "short_answer_question", "fill_in_multiple_blanks_question", "matching_question",
+                     "multiple_dropdowns_question", "essay_question"]
         let confs = [96, 94, 81, 90, 88, 85, 72, 91, 64]
         let why = ["The sample mean is the midpoint of the interval.",
                    "Standard error falls as n grows, so the margin shrinks.",
@@ -1137,7 +1171,7 @@ enum LearnDemoQuiz {
         var results: [[String: Any]] = []
         let upto = partial ? 4 : texts.count
         for i in 0..<upto {
-            out += ev(["type": "answering", "question": i + 1, "total": 9, "text": texts[i]])
+            out += ev(["type": "answering", "question": i + 1, "total": 9, "question_type": types[i], "text": texts[i]])
             out += ev(["type": "answered", "question": i + 1, "total": 9, "confidence": confs[i], "web_verified": i % 3 == 0,
                        "suggested": picks[i], "reasoning": why[i], "mapped": true])
             var r: [String: Any] = [:]
@@ -1147,7 +1181,7 @@ enum LearnDemoQuiz {
             results.append(r)
         }
         if partial {
-            out += ev(["type": "answering", "question": 5, "total": 9, "text": texts[4]])
+            out += ev(["type": "answering", "question": 5, "total": 9, "question_type": types[4], "text": texts[4]])
             return out
         }
         out += ev(["type": "phase", "phase": "submitting", "message": "Saving 9 answer(s) to Canvas..."])
