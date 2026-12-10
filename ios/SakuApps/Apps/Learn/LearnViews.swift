@@ -584,7 +584,8 @@ private struct HTMLBox: UIViewRepresentable {
         table { border-collapse:collapse; max-width:100%; display:block; overflow-x:auto; }
         td, th { border:1px solid #2B2E34; padding:6px; }
         p:first-child { margin-top:0 } p:last-child { margin-bottom:0 }
-        * { color: inherit !important; background-color: transparent !important; }
+        html, body { color:#EFF0F3 !important; }
+        body * { color: inherit !important; background-color: transparent !important; }
         a, a * { color:#9FC3FF !important; }
         </style></head><body>\(body)</body></html>
         """
