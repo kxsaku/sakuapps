@@ -76,6 +76,56 @@ final class APIClient {
         return (data, http)
     }
 
+    /// A request with a raw body (uploads). Same error handling as `raw`, no 401 retry.
+    @discardableResult
+    func body(_ method: String, _ path: String, data: Data, contentType: String,
+              headers: [String: String] = [:], timeout: TimeInterval = 120) async throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url(path))
+        req.timeoutInterval = timeout
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue("SakuApps/1 (iPhone)", forHTTPHeaderField: "User-Agent")
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        for (k, v) in extraHeaders.merging(headers, uniquingKeysWith: { $1 }) { req.setValue(v, forHTTPHeaderField: k) }
+        let out: Data, resp: URLResponse
+        do {
+            (out, resp) = try await session.upload(for: req, from: data)
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
+        } catch let e as URLError {
+            throw APIError.offline(Self.describe(e))
+        }
+        guard let http = resp as? HTTPURLResponse else { throw APIError.offline("No reply") }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            let msg = (try? JSONSerialization.jsonObject(with: out) as? [String: Any])?["error"] as? String
+            throw APIError.server(status: http.statusCode, message: msg ?? "Error \(http.statusCode)")
+        }
+        return (out, http)
+    }
+
+    /// GET a file to a temporary location (for viewing, sharing and saving originals).
+    func download(_ path: String, as name: String, timeout: TimeInterval = 300) async throws -> URL {
+        var req = URLRequest(url: url(path))
+        req.timeoutInterval = timeout
+        req.setValue("SakuApps/1 (iPhone)", forHTTPHeaderField: "User-Agent")
+        let tmp: URL, resp: URLResponse
+        do { (tmp, resp) = try await session.download(for: req) }
+        catch let e as URLError where e.code == .cancelled { throw CancellationError() }
+        catch let e as URLError { throw APIError.offline(Self.describe(e)) }
+        guard let http = resp as? HTTPURLResponse else { throw APIError.offline("No reply") }
+        if http.statusCode == 401 { throw APIError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else { throw APIError.server(status: http.statusCode, message: "Error \(http.statusCode)") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = name.replacingOccurrences(of: "/", with: "-")
+        let dest = dir.appendingPathComponent(safe.isEmpty ? "file" : safe)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
+    }
+
+    func decodeJSON<T: Decodable>(_ data: Data, as type: T.Type = T.self) throws -> T { try decode(data) }
+
     func get<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
         try decode(try await raw("GET", path).0)
     }

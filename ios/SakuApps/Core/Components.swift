@@ -129,13 +129,21 @@ struct Pill: View {
 
 @MainActor
 final class Toaster: ObservableObject {
-    struct Item: Identifiable, Equatable { let id = UUID(); let text: String; let tone: Tone }
+    struct Item: Identifiable, Equatable {
+        let id = UUID(); let text: String; let tone: Tone
+        var actionTitle: String? = nil
+        var action: (() -> Void)? = nil
+        static func == (a: Item, b: Item) -> Bool { a.id == b.id }
+    }
     @Published var current: Item?
     private var task: Task<Void, Never>?
 
-    func show(_ text: String, tone: Tone = .neutral, seconds: Double = 4) {
+    func show(_ text: String, tone: Tone = .neutral, seconds: Double = 4,
+              action: String? = nil, perform: (() -> Void)? = nil) {
         task?.cancel()
-        withAnimation(Motion.standard) { current = Item(text: text, tone: tone) }
+        withAnimation(Motion.standard) {
+            current = Item(text: text, tone: tone, actionTitle: action, action: perform)
+        }
         task = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -153,6 +161,16 @@ struct ToastHost: ViewModifier {
                     if t.tone != .neutral { Circle().fill(t.tone.color).frame(width: 7, height: 7) }
                     Text(t.text).font(Type_.callout).foregroundStyle(Palette.text)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let title = t.actionTitle, let act = t.action {
+                        Button {
+                            withAnimation(Motion.standard) { toaster.current = nil }
+                            act()
+                        } label: {
+                            Text(title).font(Type_.callout.weight(.semibold)).foregroundStyle(Palette.info)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.leading, Space.xs)
+                    }
                 }
                 .padding(.horizontal, Space.l).padding(.vertical, Space.m)
                 .background(Palette.surface3, in: Capsule())
