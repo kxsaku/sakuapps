@@ -48,8 +48,10 @@ private struct AppRow: View {
                         .font(Type_.caption).foregroundStyle(Palette.text3)
                 }
                 Spacer(minLength: Space.s)
-                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Palette.text3)
+                if app.isReady {
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Palette.text3)
+                }
             }
             .padding(.horizontal, Space.l)
             .frame(minHeight: 64)
