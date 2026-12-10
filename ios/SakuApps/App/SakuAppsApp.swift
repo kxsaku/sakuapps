@@ -291,7 +291,9 @@ private struct HeroZoom: ViewModifier, Animatable {
             .clipShape(HeroClip(rect: clip, radius: radius))
             .scaleEffect(s, anchor: anchor)
             .offset(x: cur.midX - screen.midX, y: cur.midY - screen.midY)
-            .opacity(src == nil ? Double(min(p * 2, 1)) : 1)
+            // The last stretch on the tile dissolves into the real tile underneath, so a spring's long settling
+            // tail never leaves a blank stand-in where the tile is (seen in the CI motion video).
+            .opacity(src == nil ? Double(min(p * 2, 1)) : Double(min(p / 0.12, 1)))
     }
 }
 

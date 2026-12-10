@@ -279,7 +279,7 @@ struct HomeView: View {
         .accessibilityHint(app.summary)
         .scaleEffect(spec.scale)
         .rotation3DEffect(.degrees(spec.rotation), axis: (x: 0, y: 1, z: 0), perspective: 0.55)
-        .opacity(spec.opacity)
+        .modifier(TileFade(value: spec.opacity))
         .offset(x: spec.frame.minX, y: spec.frame.minY)
         .zIndex(spec.z)
         .allowsHitTesting(spec.opacity > 0.3)
@@ -1061,5 +1061,23 @@ private struct LayoutPreview: View {
                 RoundedRectangle(cornerRadius: 5).fill(tones[3].opacity(0.4)).frame(width: 14, height: 46)
             }
         }
+    }
+}
+
+
+/// Tile opacity, eased per frame: above 0.72 (front and neighbour deck cards) it is linear; below that it
+/// falls off cubically, so cards tucked behind the deck vanish early on the way in and appear late on the
+/// way out, instead of flying as a stack of half-transparent overlapping names (seen in the CI motion video).
+private struct TileFade: ViewModifier, Animatable {
+    var value: Double
+    var animatableData: Double {
+        get { value }
+        set { value = newValue }
+    }
+    func body(content: Content) -> some View {
+        let v = min(max(value, 0), 1)
+        let knee = 0.72
+        let shown = v >= knee ? v : knee * pow(v / knee, 3)
+        return content.opacity(shown)
     }
 }
