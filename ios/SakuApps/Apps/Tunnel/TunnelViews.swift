@@ -74,6 +74,7 @@ struct TunnelTabs: View {
     @State private var chatsPath: [TunnelRoute] = []
     @State private var settingsPath: [TunnelRoute] = []
     @Environment(\.appAccent) private var accent
+    @ObservedObject private var link = DeepLink.shared
 
     var body: some View {
         TabView(selection: $tab) {
@@ -111,7 +112,9 @@ struct TunnelTabs: View {
             .tag(TunnelTab.settings)
         }
         .tint(accent)
+        .onReceive(link.$pending) { _ in followLink() }
         .onAppear {
+            followLink()
             guard Demo.isOn, let s = Demo.screen else { return }
             switch s {
             case "tunnel.chat", "tunnel.actions", "tunnel.select": chatsPath = [.chat(2, focus: nil)]
@@ -122,6 +125,12 @@ struct TunnelTabs: View {
             default: break
             }
         }
+    }
+
+    /// sakuapps://tunnel/chat/<id> from a notification.
+    private func followLink() {
+        guard let p = link.take(.tunnel) else { return }
+        if p.count >= 2, p[0] == "chat", let id = Int(p[1]) { tab = .chats; chatsPath = [.chat(id, focus: nil)] }
     }
 
     @ViewBuilder private func destination(_ r: TunnelRoute) -> some View {

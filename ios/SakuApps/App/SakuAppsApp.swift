@@ -106,7 +106,10 @@ struct RootView: View {
             }
         }
         .onOpenURL { url in                                        // sakuapps://time/...
-            if let a = SakuApp(rawValue: url.host ?? "") { current = a; lastApp = a.rawValue }
+            if let a = SakuApp(rawValue: url.host ?? "") {
+                current = a; lastApp = a.rawValue
+                if !DeepLink.parts(url).isEmpty { DeepLink.shared.pending = url }
+            }
         }
     }
 }

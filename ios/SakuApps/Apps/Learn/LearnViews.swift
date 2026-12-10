@@ -71,6 +71,7 @@ struct LearnTabs: View {
     @State private var needsSetup = false
     @State private var safari: IdentifiedURL?
     @Environment(\.appAccent) private var accent
+    @ObservedObject private var link = DeepLink.shared
 
     var body: some View {
         TabView(selection: $tab) {
@@ -127,7 +128,15 @@ struct LearnTabs: View {
         .task {
             if !Demo.isOn, await store.settingsSetupComplete() == false { needsSetup = true }
         }
-        .onAppear { if Demo.isOn, let s = Demo.screen { openDemo(s) } }
+        .onAppear { followLink(); if Demo.isOn, let s = Demo.screen { openDemo(s) } }
+        .onReceive(link.$pending) { _ in followLink() }
+    }
+
+    /// sakuapps://learn/course/<c>/assignment/<a> or /course/<c> from a SakuLearn notification.
+    private func followLink() {
+        guard let p = link.take(.learn) else { return }
+        if p.count >= 4, p[0] == "course", p[2] == "assignment", let a = Int(p[3]) { tab = .today; paths[.today] = [.assignment(a)] }
+        else if p.count >= 2, p[0] == "course", let c = Int(p[1]) { tab = .courses; paths[.courses] = [.course(c)] }
     }
 
     @ToolbarContentBuilder

@@ -202,7 +202,10 @@ struct InboxSheet: View {
 
     private func row(_ m: NMessage) -> some View {
         Button {
-            if let a = m.app, a.isReady { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { open(a) } }
+            if let a = m.app, a.isReady {
+                if let c = m.click, let u = URL(string: c), u.host == a.rawValue, !DeepLink.parts(u).isEmpty { DeepLink.shared.pending = u }
+                dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { open(a) }
+            }
         } label: {
             HStack(alignment: .top, spacing: Space.m) {
                 if let a = m.app { AppIcon(app: a, size: 34) }
