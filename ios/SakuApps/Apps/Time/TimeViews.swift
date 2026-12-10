@@ -142,18 +142,25 @@ struct TimeHome: View {
 
     private var selectionBar: some View {
         HStack(spacing: Space.s) {
-            Text(store.selected.isEmpty ? "Tap days to select" : "\(store.selected.count) selected")
-                .font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text)
-                .monospacedDigit()
+            VStack(alignment: .leading, spacing: 1) {
+                Text(store.selected.isEmpty ? "No days selected" : "\(store.selected.count) day\(store.selected.count == 1 ? "" : "s") selected")
+                    .font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text)
+                    .monospacedDigit()
+                Text("Tap days to select them (you can switch months).")
+                    .font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer()
             Button("Set days") { bulkOpen = true }
                 .buttonStyle(SecondaryButtonStyle(compact: true))
+                .disabled(store.selected.isEmpty)
             Button("Run") { confirmRun = true }
                 .buttonStyle(CompactPrimary())
+                .disabled(store.selected.isEmpty)
         }
-        .disabled(store.selected.isEmpty)
         .padding(.horizontal, Space.l)
-        .frame(height: 64)
+        .padding(.vertical, Space.s)
+        .frame(minHeight: 64)
         .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.l, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).strokeBorder(Palette.lineStrong, lineWidth: 1))
         .padding(.horizontal, Space.l)
@@ -168,6 +175,10 @@ struct TimeHome: View {
             switch s {
             case "time.day": openDay = store.day(TimeDemo.pastDay)
             case "time.today": openDay = store.day(TimeDemo.today)
+            case "time.failed": openDay = store.day(TimeDemo.failedDay)
+            case "time.holiday":
+                store.ym = "2026-12"
+                openDay = store.day(TimeDemo.holiday)
             case "time.select":
                 store.beginSelecting()
                 TimeDemo.selection.forEach { store.selected.insert($0) }
@@ -215,9 +226,10 @@ private struct MonthHeader: View {
     }
     private var subtitle: String {
         guard let m = store.month else { return " " }
-        if m.paused { return "Paused" }
-        if !m.active.isEmpty { return "Entering \(m.active.count) day\(m.active.count == 1 ? "" : "s") now" }
-        return "Runs weekdays at 4:00 PM"
+        let stage = "Stage \(m.stage)"
+        if m.paused { return stage + " · Paused" }
+        if !m.active.isEmpty { return stage + " · Entering \(m.active.count) day\(m.active.count == 1 ? "" : "s") now" }
+        return stage + (m.stage < 3 ? " · Rehearsal only, nothing is submitted" : " · Runs weekdays at 4:00 PM")
     }
 }
 
@@ -306,7 +318,8 @@ private struct DayCell: View {
         return day.status.hasHours ? Palette.surface2 : Palette.surface1
     }
     private var border: Color {
-        if selected || active != nil { return accent }
+        if selected { return accent }
+        if active != nil { return Palette.info }          // a run is entering this day now
         return day.date == today ? accent.opacity(0.7) : .clear
     }
     private var shortLabel: String {
@@ -325,9 +338,8 @@ private struct SiteMark: View {
     let letter: String
     let run: SiteRun?
     let running: Bool
-    @Environment(\.appAccent) private var accent
     var body: some View {
-        let tone: Color = running ? accent : (run.map { $0.result.tone.color } ?? Palette.text3)
+        let tone: Color = running ? Palette.info : (run.map { $0.result.chipTone.color } ?? Palette.text3)
         Text(letter)
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(run == nil && !running ? Palette.text3 : tone)
@@ -341,12 +353,15 @@ private struct SiteMark: View {
 
 private struct Legend: View {
     var body: some View {
-        HStack(spacing: Space.m) {
-            item(Palette.ok, "Done")
+        // Same six states as the website's legend.
+        LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading),
+                            GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: Space.xs) {
+            item(Palette.ok, "Verified")
+            item(Palette.info, "Entered")
             item(Palette.warn, "Mismatch")
             item(Palette.bad, "Failed")
-            item(Palette.lineStrong, "Not yet")
-            Spacer(minLength: 0)
+            item(Palette.text3, "Skipped")
+            item(Palette.lineStrong, "Planned")
         }
         .padding(.top, Space.xs)
     }
@@ -441,6 +456,9 @@ private struct RunsCard: View {
             } else {
                 ForEach(0..<3, id: \.self) { _ in Placeholder(height: 18).padding(.vertical, 8) }
             }
+            Text("To enter days yourself, choose Select days in the menu, tap the days, then Run.")
+                .font(Type_.caption).foregroundStyle(Palette.text3)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
     private func word(_ r: RunRow) -> String {

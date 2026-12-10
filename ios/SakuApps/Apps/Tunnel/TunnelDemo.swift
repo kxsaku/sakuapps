@@ -64,7 +64,7 @@ enum TunnelDemo {
         Demo.register(host: TunnelStore.host) { method, path, query, body in
             switch (method, path) {
             case ("GET", "/api/auth/status"):
-                return (200, ["authenticated": true, "has_passkeys": true, "has_pin": false, "autolock_min": 15,
+                return (200, ["authenticated": true, "has_passkeys": true, "has_pin": true, "autolock_min": 15,
                               "device": ["id": 7, "alias": NSNull(), "dtype": "iPhone"] as [String: Any]] as [String: Any])
             case ("GET", "/api/chats"): return (200, chats)
             case ("GET", "/api/devices"): return (200, devices)
@@ -82,6 +82,16 @@ enum TunnelDemo {
                 if query["pinned"] == "1" { hits = hits.filter { $0["pinned"] as? Bool == true } }
                 if let c = query["chat_id"].flatMap(Int.init) { hits = hits.filter { $0["chat_id"] as? Int == c } }
                 return (200, hits.map { var h = $0; h["snippet"] = NSNull(); return h })
+            case ("GET", "/api/auth/webauthn/credentials"):
+                let k1: [String: Any] = ["id": 1, "label": "iPhone", "created_at": now - 40 * day, "last_used_at": now - 2 * day]
+                let k2: [String: Any] = ["id": 2, "label": "Windows", "created_at": now - 120 * day, "last_used_at": NSNull()]
+                return (200, ["passkeys": [k1, k2]] as [String: Any])
+            case ("POST", "/api/auth/pin"):
+                return (200, ["ok": true])
+            case ("POST", "/api/upload/init"):
+                return (200, ["upload_id": "demo-upload", "chunk_size": 8 * 1024 * 1024] as [String: Any])
+            case ("GET", "/api/export"), ("GET", "/api/items/zip"):
+                return (200, picture(seed: 1))
             case ("GET", "/api/trash"):
                 var old = item(90, 3, "image", at: now - 8 * day, file: "receipt-1130.jpg", size: 840_000, w: 3000, h: 4000)
                 old["deleted_at"] = now - 2 * day; old["chat_title"] = "Receipts"
@@ -111,6 +121,23 @@ enum TunnelDemo {
                 let new = item(1000 + (items[cid]?.count ?? 0), cid, "text", at: now, text: t)
                 items[cid, default: []].append(new)
                 return (200, new)
+            }
+            // A file that was sent: small (multipart) or the end of a chunked upload.
+            if method == "POST", (parts.count == 4 && parts[1] == "chats" && parts[3] == "upload")
+                || (parts.count == 4 && parts[1] == "upload" && parts[3] == "complete") {
+                let cid = parts[1] == "chats" ? (Int(parts[2]) ?? 1) : 2
+                let new = item(2000 + (items[cid]?.count ?? 0), cid, "file", at: now, file: "sent-file.pdf", size: 120_000)
+                items[cid, default: []].append(new)
+                return (200, new)
+            }
+            if parts.count == 4, parts[1] == "upload", parts[3] == "status" {
+                return (200, ["received": [Int](), "next": 0] as [String: Any])
+            }
+            if method == "POST", parts.count == 4, parts[1] == "chats", parts[3] == "restore", let id = Int(parts[2]) {
+                return (200, chat(id, "Old project", at: now, count: 4, last: nil, kind: nil))
+            }
+            if method == "POST", parts.count == 4, parts[1] == "items", parts[3] == "restore", let id = Int(parts[2]) {
+                return (200, item(id, 2, "text", at: now - 9 * day, text: "Old measurements, ignore"))
             }
             if method == "POST", path == "/api/chats" {
                 return (200, chat(6, ((body as? [String: Any])?["title"] as? String) ?? "New chat", at: now, count: 0, last: nil, kind: nil))

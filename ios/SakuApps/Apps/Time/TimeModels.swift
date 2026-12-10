@@ -28,6 +28,8 @@ enum RunResult: String, Codable {
         case .skipped, .planned: return .neutral
         }
     }
+    /// Calendar chip colour (the website colours Entered blue and Verified green).
+    var chipTone: Tone { self == .entered ? .info : tone }
     var word: String {
         switch self {
         case .verified: return "Verified"
@@ -126,7 +128,16 @@ struct Codes: Codable, Equatable {
     var ukg: [String: String]
     var deltek: [String: String]
 }
-struct CodesReply: Codable { let codes: Codes; let updated_at: String? }
+struct CodesReply: Codable {
+    let codes: Codes
+    let updated_at: String?            // milliseconds since 1970, as text
+    var updatedText: String {
+        guard let u = updated_at, let ms = Double(u) else { return "Using the defaults" }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US")
+        f.timeZone = TimeZone(identifier: "America/Los_Angeles"); f.dateFormat = "MMM d, yyyy 'at' h:mm a"
+        return "Last changed " + f.string(from: Date(timeIntervalSince1970: ms / 1000))
+    }
+}
 
 struct SessionState: Codable { let authed: Bool; let has_pin: Bool }
 struct SaveDayReply: Codable { let catchup: String? }

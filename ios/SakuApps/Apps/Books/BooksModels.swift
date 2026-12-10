@@ -41,7 +41,34 @@ struct BFile: Decodable {
 }
 
 struct BChapter: Decodable { let id: Int; let pages: Int?; let pagesRead: Int?; let files: [BFile]? }
-struct BVolume: Decodable { let id: Int; let pages: Int?; let chapters: [BChapter]? }
+struct BVolume: Decodable {
+    let id: Int
+    let name: String?
+    let number: Double?
+    let pages: Int?
+    let pagesRead: Int?
+    let chapters: [BChapter]?
+
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = try? c.decodeIfPresent(String.self, forKey: .name)
+        number = (try? c.decodeIfPresent(Double.self, forKey: .number)) ?? (try? c.decodeIfPresent(Double.self, forKey: .minNumber))
+        pages = try? c.decodeIfPresent(Int.self, forKey: .pages)
+        pagesRead = try? c.decodeIfPresent(Int.self, forKey: .pagesRead)
+        chapters = try c.decodeIfPresent([BChapter].self, forKey: .chapters)
+    }
+    private enum K: String, CodingKey { case id, name, number, minNumber, pages, pagesRead, chapters }
+
+    /// PWA wording: the volume's name, else "Volume N". Kavita's loose-leaf sentinel (-100000) is not a name.
+    var label: String {
+        if let n = name?.trimmingCharacters(in: .whitespaces), !n.isEmpty, !n.hasPrefix("-") { return n }
+        if let n = number, n > 0, n < 100_000 {
+            return n == n.rounded() ? "Volume \(Int(n))" : "Volume \(n)"
+        }
+        return "Book file"
+    }
+}
 
 struct BDetail: Decodable {
     let series: BSeries
@@ -50,14 +77,18 @@ struct BDetail: Decodable {
 
     /// The readable file: CWA books are one volume, one chapter, one file.
     var book: BookFile? {
-        for v in volumes {
-            for c in v.chapters ?? [] {
-                if let f = c.files?.first {
-                    return BookFile(seriesId: series.id, volumeId: v.id, chapterId: c.id, fileId: f.id,
-                                    bytes: f.bytes ?? 0, ext: (f.ext ?? "").lowercased(), kavitaFormat: f.format ?? -1,
-                                    pages: f.pages ?? c.pages ?? series.pages ?? 0, hash: f.koreaderHash,
-                                    title: series.title)
-                }
+        for v in volumes { if let b = file(in: v) { return b } }
+        return nil
+    }
+
+    /// The file a volume opens with (its first chapter's first file), as the PWA's per-volume "Read" did.
+    func file(in v: BVolume) -> BookFile? {
+        for c in v.chapters ?? [] {
+            if let f = c.files?.first {
+                return BookFile(seriesId: series.id, volumeId: v.id, chapterId: c.id, fileId: f.id,
+                                bytes: f.bytes ?? 0, ext: (f.ext ?? "").lowercased(), kavitaFormat: f.format ?? -1,
+                                pages: f.pages ?? c.pages ?? v.pages ?? series.pages ?? 0, hash: f.koreaderHash,
+                                title: series.title)
             }
         }
         return nil
@@ -125,7 +156,24 @@ struct BFound: Decodable, Identifiable, Hashable {
     let cover_url: String?
     let publisher: String?
     let subtitle: String?
+    let genres: [String]?
     var id: String { provider + ":" + provider_id }
+
+    // Lenient past the three keys every hit has: one odd field must not drop the whole result list.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        provider_id = try c.decode(String.self, forKey: .provider_id)
+        title = (try? c.decode(String.self, forKey: .title)) ?? "Untitled"
+        authors = try? c.decodeIfPresent([String].self, forKey: .authors)
+        publish_year = (try? c.decodeIfPresent(Int.self, forKey: .publish_year))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .publish_year)).flatMap { Int($0.prefix(4)) }
+        cover_url = try? c.decodeIfPresent(String.self, forKey: .cover_url)
+        publisher = try? c.decodeIfPresent(String.self, forKey: .publisher)
+        subtitle = try? c.decodeIfPresent(String.self, forKey: .subtitle)
+        genres = try? c.decodeIfPresent([String].self, forKey: .genres)
+    }
+    private enum K: String, CodingKey { case provider, provider_id, title, authors, publish_year, cover_url, publisher, subtitle, genres }
 }
 
 /// One downloadable copy of a book from a source.
@@ -137,7 +185,30 @@ struct BRelease: Decodable, Identifiable, Hashable {
     let language: String?
     let size: String?
     let indexer: String?
+    let source_name: String?
     var id: String { (source ?? "") + ":" + (source_id ?? title ?? UUID().uuidString) }
+    /// Where the copy comes from, as the PWA showed it (source_name), else the indexer.
+    var origin: String? { [source_name, indexer].compactMap { $0 }.first(where: { !$0.isEmpty }) }
+
+    // The PWA read format || extension and size || filesize; sizes may arrive as a number of bytes.
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: K.self)
+        func str(_ k: K) -> String? { (try? c.decodeIfPresent(String.self, forKey: k)) ?? nil }
+        func sizeText(_ k: K) -> String? {
+            if let s = str(k), !s.isEmpty { return s }
+            if let n = (try? c.decodeIfPresent(Double.self, forKey: k)) ?? nil, n > 0 { return BFmt.size(Int(n)) }
+            return nil
+        }
+        source = str(.source)
+        source_id = str(.source_id) ?? str(.id)
+        title = str(.title)
+        format = str(.format) ?? str(.extension)
+        language = str(.language)
+        size = sizeText(.size) ?? sizeText(.filesize)
+        indexer = str(.indexer)
+        source_name = str(.source_name)
+    }
+    private enum K: String, CodingKey { case source, source_id, id, title, format, `extension`, language, size, filesize, indexer, source_name }
 }
 
 /// A Shelfmark queue task.

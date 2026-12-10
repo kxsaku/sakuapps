@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 extension Demo {
     /// The demo "now": Thu Dec 10 2026, 11:20 PT. Fixed so screenshots are repeatable.
@@ -9,7 +10,10 @@ extension Demo {
 enum TimeDemo {
     static let today = "2026-12-10"
     static let pastDay = "2026-12-08"
+    static let failedDay = "2026-12-09"
+    static let holiday = "2026-12-25"
     static let selection = ["2026-12-14", "2026-12-15", "2026-12-16"]
+    private static let codesChanged = "1793639640000"            // Nov 2 2026, ms like the server
 
     private static var overrides: [String: [String: Any]] = [
         "2026-12-04": ["status": "pto", "note": "Long weekend"],
@@ -29,10 +33,10 @@ enum TimeDemo {
             case ("GET", "/api/session"): return (200, ["authed": true, "has_pin": true])
             case ("GET", "/api/month"): return (200, month(query["ym"] ?? "2026-12"))
             case ("GET", "/api/runs"): return (200, runs())
-            case ("GET", "/api/codes"): return (200, ["codes": codes, "updated_at": "2026-11-02 09:14"] as [String: Any])
+            case ("GET", "/api/codes"): return (200, ["codes": codes, "updated_at": codesChanged] as [String: Any])
             case ("PUT", "/api/codes"):
                 if let b = body as? [String: [String: String]] { codes = b }
-                return (200, ["codes": codes, "updated_at": "2026-12-10 11:20"] as [String: Any])
+                return (200, ["codes": codes, "updated_at": String(Int(Demo.fixedNow.timeIntervalSince1970 * 1000))] as [String: Any])
             case ("POST", "/api/pause"):
                 paused = (body as? [String: Any])?["paused"] as? Bool ?? false
                 return (200, ["paused": paused, "pause_flag": false] as [String: Any])
@@ -41,9 +45,14 @@ enum TimeDemo {
                 let dates = b["dates"] as? [String] ?? []
                 for d in dates { overrides[d] = b }
                 return (200, ["ok": true, "count": dates.count] as [String: Any])
+            case ("POST", "/api/logout"), ("POST", "/api/login"), ("POST", "/api/pin/setup"):
+                return (200, ["ok": true])
+            case ("POST", "/api/login-block/ukg/clear"), ("POST", "/api/login-block/deltek/clear"):
+                return (200, ["ok": true])
             case ("POST", "/api/run-batch"):
                 return (200, ["ok": true, "message": "Demo: nothing is sent in demo mode.", "skipped": [String]()] as [String: Any])
             default:
+                if path.hasPrefix("/shots/") { return (200, shotPNG()) }
                 if path.hasPrefix("/api/day/") {
                     let d = String(path.dropFirst("/api/day/".count))
                     if method == "DELETE" { overrides[d] = nil; return (200, ["date": d]) }
@@ -71,7 +80,10 @@ enum TimeDemo {
             var hours: Any = status == "work" ? 8.0 as Any : NSNull()
             var source = "default"
             var note: Any = NSNull()
-            if ds == "2026-12-25" || ds == "2026-11-26" { status = "holiday"; hours = NSNull(); source = "holiday" }
+            if ds == holiday || ds == "2026-11-26" {
+                status = "holiday"; hours = NSNull(); source = "holiday"
+                note = (ds == holiday ? "Christmas Day" : "Thanksgiving Day") as Any
+            }
             if let o = overrides[ds] {
                 status = o["status"] as? String ?? status
                 hours = (status == "work" || status == "holac") ? (o["hours"] as? Double ?? 8.0) as Any : NSNull()
@@ -81,10 +93,11 @@ enum TimeDemo {
             let planned = hours as? Double ?? 0
             var sites: [String: Any] = ["ukg": NSNull(), "deltek": NSNull()]
             if ds < today, status == "work" {
-                let ukgFailed = ds == "2026-12-09"
+                let ukgFailed = ds == failedDay
                 sites["ukg"] = run(ukgFailed ? "failed" : "verified", planned, ukgFailed
                                    ? "Stopped: the UKG page did not load. Nothing was typed."
-                                   : "08:00-16:00 WRK, clocks 08:00 ON + 16:00 OFF. Submitted and confirmed after reload.")
+                                   : "08:00-16:00 WRK, clocks 08:00 ON + 16:00 OFF. Submitted and confirmed after reload.",
+                                   shots: ukgFailed ? ["demo-ukg-1209-1.png", "demo-ukg-1209-2.png"] : [])
                 sites["deltek"] = run("verified", planned, "\(planned.hoursText) h saved and confirmed after reload.")
                 let u = ukgFailed ? nil : planned
                 tu += u ?? 0; td += planned
@@ -105,8 +118,23 @@ enum TimeDemo {
                 "active": [String: String](), "now_hm": "11:20", "login_blocked": [String]()]
     }
 
-    private static func run(_ result: String, _ h: Double, _ msg: String) -> [String: Any] {
-        ["result": result, "hours": h, "message": msg, "screenshots": [String](), "ts": 1_765_000_000]
+    private static func run(_ result: String, _ h: Double, _ msg: String, shots: [String] = []) -> [String: Any] {
+        ["result": result, "hours": h, "message": msg, "screenshots": shots, "ts": 1_765_000_000]
+    }
+
+    /// A plain grey "browser page" so the screenshot viewer has something to show. Drawn, not real.
+    private static func shotPNG() -> Data {
+        let size = CGSize(width: 900, height: 560)
+        let img = UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor(white: 0.93, alpha: 1).setFill(); ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor(white: 0.80, alpha: 1).setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 900, height: 56))
+            UIColor(white: 0.86, alpha: 1).setFill()
+            for i in 0..<6 { ctx.fill(CGRect(x: 40, y: 100 + i * 66, width: 820 - i * 60, height: 30)) }
+            let text = "Demo screenshot" as NSString
+            text.draw(at: CGPoint(x: 40, y: 16), withAttributes: [.font: UIFont.systemFont(ofSize: 22, weight: .semibold),
+                                                                .foregroundColor: UIColor.darkGray])
+        }
+        return img.pngData() ?? Data()
     }
 
     private static func runs() -> [[String: Any]] {

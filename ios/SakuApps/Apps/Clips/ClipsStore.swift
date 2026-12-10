@@ -1,9 +1,9 @@
 import AVFoundation
 import SwiftUI
 
-/// SakuClips: the autonomous clipping pipeline's dashboard. Watch it, steer it, and use the few switches
-/// that matter. Server: sakuclips-vm (Flask, one worker) behind Caddy :9582. Password once, kept in the Keychain.
-/// Public actions (post now, make a clip, auto-posting on) always go through a confirmation in the views.
+/// SakuClips: the autonomous clipping pipeline's dashboard. Watch it, steer it, and use every switch the web app has.
+/// Server: sakuclips-vm (Flask, one worker) behind Caddy :9582. Password once, kept in the Keychain.
+/// Public actions (post now, go live, publish, auto-posting on, posting runs) always go through a confirmation in the views.
 @MainActor
 final class ClipsStore: ObservableObject {
     static let host = "sakuclips.saku.local"
@@ -20,6 +20,9 @@ final class ClipsStore: ObservableObject {
     @Published var overviewError: String?
     /// Changes whenever anything on the server changes; screens refetch when it moves.
     @Published var stamp = ""
+    /// Badge counts from the pulse: clips waiting in Review, and campaign clips waiting for Go live / a submission.
+    @Published var reviewCount = 0
+    @Published var postCount = 0
 
     private static let passKey = "clips.password"
     private var pulseTask: Task<Void, Never>?
@@ -75,6 +78,19 @@ final class ClipsStore: ObservableObject {
         }
     }
 
+    /// First run: the server has no password yet. Same rule as the web app: at least 10 characters.
+    func setPassword(_ pw: String) async -> String? {
+        guard pw.count >= 10 else { return "Use at least 10 characters." }
+        do {
+            try await api.raw("POST", "api/auth/setup", json: ["password": pw], retry: false)
+            Keychain.set(pw, for: Self.passKey)
+            opened()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func signOut() async {
         _ = try? await api.raw("POST", "api/auth/logout", retry: false)
         Keychain.set(nil, for: Self.passKey)
@@ -87,18 +103,40 @@ final class ClipsStore: ObservableObject {
         toaster.show(e.localizedDescription, tone: .bad, seconds: 6)
     }
 
+    // MARK: small helpers
+
+    /// POST and report any error. True when the server said OK.
+    @discardableResult
+    func post(_ path: String, _ body: [String: Any] = [:], timeout: TimeInterval? = nil) async -> Bool {
+        do { try await api.raw("POST", path, json: body, timeout: timeout); return true }
+        catch { report(error); return false }
+    }
+    /// POST and decode the reply; nil (and a toast) on error.
+    func postFor<T: Decodable>(_ path: String, _ body: [String: Any] = [:], as type: T.Type = T.self,
+                               timeout: TimeInterval? = nil) async -> T? {
+        do { return try await api.send("POST", path, json: body, timeout: timeout) }
+        catch { report(error); return nil }
+    }
+    func get<T: Decodable>(_ path: String, as type: T.Type = T.self, timeout: TimeInterval = 30) async throws -> T {
+        try api.decodeJSON(try await api.raw("GET", path, timeout: timeout).0)
+    }
+
     // MARK: live refresh
 
     func startPulse() {
         pulseTask?.cancel()
         pulseTask = Task { [weak self] in
             while !Task.isCancelled {
-                if let self, let p: CPulse = try? await self.api.get("api/pulse"), p.stamp != self.stamp {
-                    let first = self.stamp.isEmpty
-                    self.stamp = p.stamp
-                    if !first { await self.loadOverview() }
+                if let self, let p: CPulse = try? await self.api.get("api/pulse") {
+                    if self.reviewCount != (p.review ?? 0) { self.reviewCount = p.review ?? 0 }
+                    if self.postCount != (p.post ?? 0) { self.postCount = p.post ?? 0 }
+                    if p.stamp != self.stamp {
+                        let first = self.stamp.isEmpty
+                        self.stamp = p.stamp
+                        if !first { await self.loadOverview() }
+                    }
                 }
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
     }
@@ -108,9 +146,13 @@ final class ClipsStore: ObservableObject {
 
     func loadOverview() async {
         do {
-            let o: COverview = try api.decodeJSON(try await api.raw("GET", "api/overview", timeout: 30).0)
+            let o: COverview = try await get("api/overview")
             overview = o
             overviewError = nil
+            if let a = o.actions {
+                reviewCount = a.review ?? 0
+                postCount = (a.waiting_tap ?? 0) + (a.handoff ?? 0) + (a.submit ?? 0)
+            }
         } catch is CancellationError {
         } catch {
             overviewError = error.localizedDescription
@@ -119,150 +161,248 @@ final class ClipsStore: ObservableObject {
 
     /// Kill switch for the whole pipeline.
     func setPaused(_ on: Bool) async {
-        do {
-            try await api.raw("POST", "api/settings", json: ["paused": on])
-            toaster.show(on ? "Paused. Nothing new is made or posted." : "Running again", tone: on ? .warn : .ok)
+        if await post("api/settings", ["paused": on]) {
+            toaster.show(on ? "Paused" : "Resumed", tone: on ? .warn : .ok)
             await loadOverview()
-        } catch { report(error) }
+        }
     }
 
-    func views(_ range: String) async throws -> CViews { try await api.get("api/insights/views?range=\(range)") }
-    func posted(_ range: String) async throws -> CPosted { try await api.get("api/insights/posted?range=\(range)") }
+    func views(_ range: String) async throws -> CViews { try await get("api/insights/views?range=\(range)") }
+    func posted(_ range: String) async throws -> CPosted { try await get("api/insights/posted?range=\(range)") }
+    func earnings() async throws -> CEarnings { try await get("api/insights/earnings") }
     func pipeline(_ kind: String) async throws -> [CSource] {
-        let r: CPipelineList = try await api.get("api/insights/pipeline?kind=\(kind)")
+        let r: CPipelineList = try await get("api/insights/pipeline?kind=\(kind)")
         return r.items ?? []
     }
-    func held() async throws -> [CClip] { try await api.get("api/clips?status=qa_failed&limit=60") }
+    func clipsMade() async throws -> CClipsMade { try await get("api/insights/pipeline?kind=clips") }
     func events(_ level: String?) async throws -> [CEvent] {
-        try await api.get("api/events" + (level.map { "?level=\($0)" } ?? ""))
+        try await get("api/events" + (level.map { "?level=\($0)" } ?? ""))
+    }
+
+    // MARK: review
+
+    func clips(status: String) async throws -> [CClip] { try await get("api/clips?status=\(status)&limit=60", timeout: 40) }
+    func music() async throws -> CMusic { try await get("api/music") }
+    func approve(_ clip: Int, title: String, caption: String, hashtags: [String]) async -> Bool {
+        await post("api/clips/\(clip)/approve", ["title": title, "caption": caption, "hashtags": hashtags])
+    }
+    func reject(_ clip: Int, reason: String) async -> Bool {
+        await post("api/clips/\(clip)/reject", ["reason": reason])
+    }
+    func edit(_ clip: Int, controls: [String: Any], text: String) async -> Bool {
+        await post("api/clips/\(clip)/edit", ["controls": controls, "text": text], timeout: 40)
+    }
+    func timeline(_ clip: Int) async throws -> CTimeline { try await get("api/clips/\(clip)/timeline") }
+    func fetchSource(_ clip: Int, wide: Bool) async -> Bool {
+        await post("api/clips/\(clip)/source", wide ? ["wide": true] : [:])
     }
 
     // MARK: posting queue
 
-    func queue() async throws -> CQueue { try api.decodeJSON(try await api.raw("GET", "api/queue", timeout: 30).0) }
+    func queue() async throws -> CQueue { try await get("api/queue") }
 
-    func setAuto(_ body: [String: Any]) async -> CAuto? {
-        do { return try await api.send("POST", "api/autopost", json: body) }
-        catch { report(error); return nil }
-    }
+    func setAuto(_ body: [String: Any]) async -> CAuto? { await postFor("api/autopost", body) }
 
     func queueAction(_ clip: Int, _ action: String, index: Int? = nil) async -> Bool {
-        // Only the safe actions plus "now" (confirmed in the view). "hand" and "review" are never sent:
-        // both break a clip since the pipeline went autonomous.
-        guard ["move", "remove", "now"].contains(action) else { return false }
+        // "hand" is never sent: Post by hand is gone (poster.tick drops every handoff post since Dec 7).
+        guard ["move", "remove", "now", "review"].contains(action) else { return false }
         var body: [String: Any] = ["action": action]
         if let index { body["index"] = index }
-        do { try await api.raw("POST", "api/clips/\(clip)/queue", json: body); return true }
-        catch { report(error); return false }
+        return await post("api/clips/\(clip)/queue", body)
     }
 
+    func goLive(_ clip: Int) async -> Bool { await post("api/clips/\(clip)/golive") }
+    func markSubmitted(_ id: Int) async -> Bool { await post("api/submissions/\(id)", ["status": "submitted"]) }
+
+    func burstPrefs(_ prefs: [String: Any]) async -> CBurstPrefs? {
+        struct R: Decodable { let burst_prefs: CBurstPrefs }
+        let r: R? = await postFor("api/burst", ["action": "prefs", "prefs": prefs])
+        return r?.burst_prefs
+    }
+    func burstPreview(platforms: [String], gap: Int) async throws -> CBurstPreview {
+        try await get("api/burst/preview?platforms=\(platforms.joined(separator: ","))&gap=\(gap)")
+    }
+    func burstStart(clips: [Int], gap: Int, platforms: [String]) async -> Bool {
+        var plats: [String: Any] = [:]
+        for p in platforms { plats[p] = true }
+        return await post("api/burst", ["action": "start", "clips": clips, "gap": gap, "platforms": plats])
+    }
+    func burstStop() async -> Bool { await post("api/burst", ["action": "stop"]) }
+
     func text(_ clip: Int) async throws -> CClipText { try await api.get("api/clips/\(clip)/text") }
-    func saveText(_ clip: Int, title: String, caption: String, hashtags: String) async -> CClipText? {
+    func saveText(_ clip: Int, title: String, caption: String, hashtags: String, quiet: Bool = false) async -> CClipText? {
         do {
             return try await api.send("POST", "api/clips/\(clip)/text",
                                       json: ["title": title, "caption": caption, "hashtags": hashtags])
-        } catch { report(error); return nil }
+        } catch {
+            if !quiet { report(error) }
+            return nil
+        }
     }
 
     // MARK: create
 
-    func requests() async throws -> [CRequest] { try await api.get("api/requests") }
+    func requests() async throws -> [CRequest] { try await get("api/requests") }
     func newRequest(text: String, url: String?) async -> Bool {
         var body: [String: Any] = ["text": text]
         if let url, !url.isEmpty { body["url"] = url }
-        do { try await api.raw("POST", "api/requests", json: body); return true }
-        catch { report(error); return false }
+        return await post("api/requests", body)
     }
-    func confirmRequest(_ id: Int) async -> Bool {
-        do { try await api.raw("POST", "api/requests/\(id)/confirm"); return true }
-        catch { report(error); return false }
-    }
-    func dismissRequest(_ id: Int) async {
-        do { try await api.raw("POST", "api/requests/\(id)/dismiss") } catch { report(error) }
-    }
+    func confirmRequest(_ id: Int) async -> Bool { await post("api/requests/\(id)/confirm") }
+    func dismissRequest(_ id: Int) async -> Bool { await post("api/requests/\(id)/dismiss") }
 
     // MARK: steering
 
-    func directions() async throws -> [CDirection] { try await api.get("api/directions") }
-    func direct(_ text: String) async -> Bool {
-        do { try await api.raw("POST", "api/directions", json: ["text": text]); return true }
-        catch { report(error); return false }
-    }
-    func works() async throws -> CWorks { try api.decodeJSON(try await api.raw("GET", "api/works", timeout: 30).0) }
-    func setSetting(_ key: String, _ value: Any) async -> Bool {
-        do { try await api.raw("POST", "api/settings", json: [key: value]); return true }
-        catch { report(error); return false }
-    }
-    func taste() async throws -> CTaste { try await api.get("api/taste") }
-    func saveNotes(_ notes: String) async -> Bool {
-        do { try await api.raw("POST", "api/taste", json: ["notes": notes]); return true }
-        catch { report(error); return false }
-    }
+    func directions() async throws -> [CDirection] { try await get("api/directions") }
+    func direct(_ text: String) async -> Bool { await post("api/directions", ["text": text]) }
+    func works() async throws -> CWorks { try await get("api/works") }
+    func setSetting(_ key: String, _ value: Any) async -> Bool { await post("api/settings", [key: value]) }
+    func taste() async throws -> CTaste { try await get("api/taste") }
+    func saveNotes(_ notes: String) async -> Bool { await post("api/taste", ["notes": notes]) }
+    func relearn() async -> Bool { await post("api/taste", ["relearn": true]) }
 
     // MARK: sources
 
-    func sources() async throws -> [CSourceRow] { try await api.get("api/sources") }
-    func creators() async throws -> [CCreator] { try await api.get("api/creators") }
-    func addCreator(_ url: String, kind: String) async -> Bool {
-        do { try await api.raw("POST", "api/creators", json: ["url": url, "kind": kind], timeout: 90); return true }
-        catch { report(error); return false }
+    func sources() async throws -> [CSourceRow] { try await get("api/sources") }
+    func creators() async throws -> [CCreator] { try await get("api/creators") }
+    func addCreator(_ url: String, kind: String) async -> String? {
+        struct R: Decodable { let name: String? }
+        let r: R? = await postFor("api/creators", ["url": url, "kind": kind], timeout: 90)
+        return r.map { $0.name ?? "creator" }
     }
     func setCreator(_ id: Int, status: String, reason: String? = nil) async -> Bool {
         var body: [String: Any] = ["status": status]
         if let reason { body["reason"] = reason }
-        do { try await api.raw("POST", "api/creators/\(id)", json: body); return true }
-        catch { report(error); return false }
+        return await post("api/creators/\(id)", body)
     }
+    func addSource(_ url: String) async -> Bool { await post("api/sources", ["url": url]) }
     func sourceAction(_ id: Int, _ action: String) async -> Bool {
         guard action == "retry" || action == "skip" else { return false }
-        do { try await api.raw("POST", "api/sources/\(id)/\(action)"); return true }
-        catch { report(error); return false }
+        return await post("api/sources/\(id)/\(action)")
     }
+
+    // MARK: campaigns + stats
+
+    func campaigns() async throws -> [CCampaign] { try await get("api/campaigns") }
+    func addCampaign(_ body: [String: Any]) async -> [String]? {
+        struct R: Decodable { let problems: [String]? }
+        let r: R? = await postFor("api/campaigns", body, timeout: 180)
+        return r.map { $0.problems ?? [] }
+    }
+    func updateCampaign(_ id: Int, _ body: [String: Any]) async -> Bool { await post("api/campaigns/\(id)", body) }
+    func stats() async throws -> CStats { try await get("api/stats") }
+    func logPayout(amount: String, note: String) async -> Bool { await post("api/earnings", ["amount": amount, "note": note]) }
 
     // MARK: bounce
 
-    func bounce(hours: Int, show: String) async throws -> CBounce {
-        try api.decodeJSON(try await api.raw("GET", "api/bounce?hours=\(hours)&show=\(show)", timeout: 30).0)
+    func bounce(hours: Int, show: String) async throws -> CBounce { try await get("api/bounce?hours=\(hours)&show=\(show)") }
+    func bounceReader() async throws -> CReader { try await get("api/bounce/reader", timeout: 70) }
+    func bounceDismiss(_ id: Int) async -> Bool { await post("api/bounce/dismiss", ["id": id]) }
+    func bounceAuto(_ body: [String: Any]) async -> CBounce.Auto? { await postFor("api/bounce/auto", body) }
+    func bounceCredit(_ account: Int, _ on: Bool) async -> Bool { await post("api/bounce/accounts/\(account)/credit", ["on": on]) }
+    func bounceRemove(_ account: Int) async -> Bool { await post("api/bounce/accounts/\(account)/remove") }
+    func bounceAdd(_ text: String, credit: Bool) async -> Int? {
+        struct R: Decodable { let added: [CJ]? }
+        let r: R? = await postFor("api/bounce/accounts", ["text": text, "credit": credit], timeout: 120)
+        return r.map { $0.added?.count ?? 0 }
     }
-    func bounceDismiss(_ id: Int) async -> Bool {
-        do { try await api.raw("POST", "api/bounce/dismiss", json: ["id": id]); return true }
-        catch { report(error); return false }
+    func bounceRefresh() async -> Bool { await post("api/bounce/refresh", timeout: 120) }
+    func bounceGrabAll(hours: Int) async -> Int? {
+        struct R: Decodable { let queued: Int? }
+        let r: R? = await postFor("api/bounce/grab_all", ["hours": hours], timeout: 60)
+        return r.map { $0.queued ?? 0 }
     }
-    func bounceAuto(_ body: [String: Any]) async -> CBounce.Auto? {
-        do { return try await api.send("POST", "api/bounce/auto", json: body) }
-        catch { report(error); return nil }
+    func bounceGrab(_ ids: [Int], force: Bool, mode: String, every: Double, start: Double?) async -> Int? {
+        struct R: Decodable { let queued: Int? }
+        var body: [String: Any] = ["ids": ids, "force": force, "mode": mode, "every": every]
+        body["start"] = start.map { $0 as Any } ?? NSNull()
+        let r: R? = await postFor("api/bounce/grab", body, timeout: 60)
+        return r.map { $0.queued ?? 0 }
     }
-    func bounceCredit(_ account: Int, _ on: Bool) async -> Bool {
-        do { try await api.raw("POST", "api/bounce/accounts/\(account)/credit", json: ["on": on]); return true }
-        catch { report(error); return false }
-    }
-    func bounceRemove(_ account: Int) async -> Bool {
-        do { try await api.raw("POST", "api/bounce/accounts/\(account)/remove"); return true }
-        catch { report(error); return false }
-    }
-    func bounceAdd(_ text: String) async -> Bool {
-        do { try await api.raw("POST", "api/bounce/accounts", json: ["text": text], timeout: 90); return true }
-        catch { report(error); return false }
+    func bounceConnectReader(_ sessionid: String) async -> CReader? {
+        await postFor("api/bounce/reader", ["sessionid": sessionid], timeout: 190)
     }
 
     // MARK: setup
 
-    func accounts() async throws -> CAccounts { try await api.get("api/accounts") }
+    func accounts() async throws -> CAccounts { try await get("api/accounts") }
+    func settings() async throws -> CJ { try await get("api/settings") }
+    func saveSettings(_ body: [String: Any]) async -> Bool { await post("api/settings", body) }
     func testAlerts() async {
-        struct R: Decodable { let bark: Bool?; let discord: Bool? }
-        do {
-            let r: R = try await api.send("POST", "api/alerts/test", timeout: 30)
-            toaster.show("Test sent. Discord \(r.discord == true ? "OK" : "failed").", tone: r.discord == true ? .ok : .warn)
-        } catch { report(error) }
+        struct R: Decodable { let bark: Bool?; let push: Bool?; let discord: Bool? }
+        guard let r: R = await postFor("api/alerts/test", timeout: 40) else { return }
+        let pushed = r.push ?? r.bark ?? false
+        toaster.show("Phone push \(pushed ? "sent" : "not sent (outside alert hours, or ntfy not set up)") · Discord \(r.discord == true ? "sent" : "not set")",
+                     tone: pushed || r.discord == true ? .ok : .warn)
     }
+    func accountAction(_ platform: String, _ action: String, _ body: [String: Any] = [:]) async -> CJ? {
+        await postFor("api/accounts/\(platform)/\(action)", body, timeout: 60)
+    }
+    func youtubeReauthURL() async -> URL? {
+        do {
+            let r: CJ = try await get("api/accounts/youtube/reauth")
+            return URL(string: r["auth_url"].str)
+        } catch { report(error); return nil }
+    }
+    func saveKeys(_ body: [String: Any]) async -> CJ? { await postFor("api/studio/keys", body, timeout: 60) }
+
+    // MARK: studio
+
+    func studioHome() async throws -> CStudioHome { try await get("api/studio") }
+    func studioProject(_ id: Int) async throws -> CStudioProject { try await get("api/studio/\(id)") }
+    func studioStamp(_ id: Int) async throws -> CStudioStamp { try await get("api/studio/\(id)/stamp", timeout: 15) }
+    func studioNew(prompt: String, settings: [String: Any], remember: Bool) async -> Int? {
+        struct R: Decodable { let id: Int }
+        let r: R? = await postFor("api/studio", ["prompt": prompt, "settings": settings, "remember": remember])
+        return r?.id
+    }
+    /// Every Studio write answers with the whole project; nil on error (already reported).
+    func studio(_ id: Int, _ path: String, _ body: [String: Any] = [:], timeout: TimeInterval = 40) async -> CStudioProject? {
+        await postFor("api/studio/\(id)" + (path.isEmpty ? "" : "/\(path)"), body, timeout: timeout)
+    }
+    func studioGo(_ id: Int, step: String, args: [String: Any] = [:]) async -> CStudioProject? {
+        await studio(id, "go", ["step": step, "args": args])
+    }
+    func studioArchive(_ id: Int) async -> Bool { await post("api/studio/\(id)/archive") }
+    func sceneAlts(_ pid: Int, _ sid: Int) async throws -> [CJ] {
+        let r: CJ = try await get("api/studio/\(pid)/scene/\(sid)/alts")
+        return r["alts"].array
+    }
+    func sceneSearch(_ pid: Int, _ sid: Int, q: String, kind: String) async throws -> [CJ] {
+        let qq = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#"))) ?? q
+        let r: CJ = try await get("api/studio/\(pid)/scene/\(sid)/search?q=\(qq)&kind=\(kind)", timeout: 90)
+        return r["alts"].array
+    }
+    func ideas() async throws -> [CIdea] {
+        struct R: Decodable { let ideas: [CIdea] }
+        let r: R = try await get("api/ideas")
+        return r.ideas
+    }
+    func newIdea(_ text: String) async -> Bool { await post("api/ideas", ["text": text]) }
+    func deleteIdea(_ id: Int) async -> Bool { await post("api/ideas/\(id)/delete") }
 
     // MARK: media
 
     var cookies: [HTTPCookie] { HTTPCookieStorage.shared.cookies(for: api.base) ?? [] }
     func clipURL(_ id: Int) -> URL { api.url("media/clip/\(id)") }
-    func player(_ id: Int) -> AVPlayer {
-        let asset = AVURLAsset(url: clipURL(id), options: [AVURLAssetHTTPCookiesKey: cookies])
+    func player(_ id: Int) -> AVPlayer { player(path: "media/clip/\(id)") }
+    /// Any signed-in media path (clips, source footage, Studio drafts, voices) as a player with the session cookie.
+    func player(path: String) -> AVPlayer {
+        let asset = AVURLAsset(url: api.url(path), options: [AVURLAssetHTTPCookiesKey: cookies])
         return AVPlayer(playerItem: AVPlayerItem(asset: asset))
+    }
+    private var audio: AVPlayer?
+    /// Voice samples and scene voices: one at a time.
+    func playAudio(_ path: String) {
+        audio?.pause()
+        let p = player(path: path)
+        audio = p
+        p.play()
+    }
+    func stopAudio() { audio?.pause(); audio = nil }
+    /// Downloads a signed-in file for the share sheet (save to Photos / Files).
+    func download(_ path: String, as name: String) async -> URL? {
+        do { return try await api.download(path, as: name) } catch { report(error); return nil }
     }
 }
 
@@ -278,6 +418,7 @@ final class ClipsImages {
     init(api: APIClient) { self.api = api; cache.countLimit = 300 }
 
     func cached(_ path: String) -> UIImage? { cache.object(forKey: path as NSString) }
+    func forget(_ path: String) { cache.removeObject(forKey: path as NSString) }
 
     func load(_ path: String) async -> UIImage? {
         if let i = cached(path) { return i }

@@ -13,18 +13,22 @@ enum BooksDemo {
             ["id": b.0, "name": b.1, "localizedName": b.1, "format": b.4, "pages": b.3,
              "pagesRead": b.0 == 12 ? 120 : 0, "libraryId": 1, "created": "2026-11-02T10:00:00"]
         }
+        func volume(_ id: Int, name: String, number: Int, pages: Int, format: Int) -> [String: Any] {
+            let ext = format == 4 ? ".pdf" : ".epub"
+            let file: [String: Any] = ["id": 300 + id, "bytes": 0, "extension": ext, "format": format,
+                                       "pages": pages, "koreaderHash": "demo\(id)"]
+            let chapter: [String: Any] = ["id": 200 + id, "pages": pages, "files": [file]]
+            return ["id": 100 + id, "name": name, "number": number, "pages": pages, "chapters": [chapter]]
+        }
         func detail(_ id: Int) -> [String: Any]? {
             guard let b = books.first(where: { $0.0 == id }) else { return nil }
-            let ext = b.4 == 4 ? ".pdf" : ".epub"
-            return ["series": series(b),
-                    "metadata": ["summary": "<p>An invented book used to show the SakuBooks screens. Nothing here is real; the text exists only so the layout has something to hold.</p>",
-                                 "releaseYear": 2021, "language": "en",
-                                 "writers": [["name": "author"], ["name": b.2]], "genres": [["title": "Nonfiction"]],
-                                 "tags": [["title": "Field guides"]]] as [String: Any],
-                    "volumes": [["id": 100 + id, "pages": b.3,
-                                 "chapters": [["id": 200 + id, "pages": b.3,
-                                               "files": [["id": 300 + id, "bytes": 0, "extension": ext, "format": b.4,
-                                                          "pages": b.3, "koreaderHash": "demo\(id)"]]]]]]]
+            let meta: [String: Any] = ["summary": "<p>An invented book used to show the SakuBooks screens. Nothing here is real; the text exists only so the layout has something to hold.</p>",
+                                       "releaseYear": 2021, "language": "en",
+                                       "writers": [["name": "author"], ["name": b.2]], "genres": [["title": "Nonfiction"]],
+                                       "tags": [["title": "Field guides"]]]
+            var vols: [[String: Any]] = [volume(id, name: "", number: 1, pages: b.3, format: b.4)]
+            if id == 12 { vols.append(volume(40, name: "Companion workbook", number: 2, pages: 96, format: 4)) }
+            return ["series": series(b), "metadata": meta, "volumes": vols]
         }
         Demo.register(host: BooksStore.host) { method, path, query, _ in
             if path.hasPrefix("/api/covers/") {
@@ -41,18 +45,20 @@ enum BooksDemo {
                               "216": ["seriesId": 16, "progression": 1.0, "finished": true, "updatedAt": "2026-12-01T21:00:00Z"]])
             case ("GET", "/api/search"):
                 return (200, (0..<6).map { i -> [String: Any] in
-                    ["provider": "openlibrary", "provider_id": "OL\(900 + i)W", "title": ["Lantern Keeping", "The Lantern Road", "Lanterns at Sea",
+                    let g: [String] = i % 2 == 0 ? ["Craft", "History"] : ["Travel"]
+                    return ["provider": "openlibrary", "provider_id": "OL\(900 + i)W", "title": ["Lantern Keeping", "The Lantern Road", "Lanterns at Sea",
                      "Lantern Avenue: Collected", "A Field Guide to Lanterns", "Lantern Light"][i],
                      "authors": [["Ada Moreno", "Kit Lowe", "R. Banner", "Lantern Avenue", "Ines Okafor", "Paul Tamsin"][i]],
-                     "publish_year": 1998 + i * 4, "cover_url": "/api/covers/openlibrary_\(i)?url=x"]
+                     "publish_year": 1998 + i * 4, "cover_url": "/api/covers/openlibrary_\(i)?url=x",
+                     "genres": g]
                 })
             case ("GET", "/api/search/releases"):
                 return (200, [["source": "direct_download", "source_id": "a1", "title": "Lantern Keeping (2nd ed.)", "format": "epub",
-                               "language": "en", "size": "2.1 MB", "indexer": "Source A"],
+                               "language": "en", "size": "2.1 MB", "indexer": "Source A", "source_name": "Source A"],
                               ["source": "direct_download", "source_id": "b2", "title": "Lantern Keeping", "format": "pdf",
-                               "language": "en", "size": "14.8 MB", "indexer": "Source B"],
+                               "language": "en", "size": "14.8 MB", "indexer": "Source B", "source_name": "Source B"],
                               ["source": "direct_download", "source_id": "c3", "title": "Lantern Keeping", "format": "mobi",
-                               "language": "en", "size": "1.2 MB", "indexer": "Source C"]])
+                               "language": "en", "size": "1.2 MB", "indexer": "Source C", "source_name": "Source C"]])
             case ("GET", "/api/download/status"):
                 let now = Date().timeIntervalSince1970
                 return (200, ["downloading": ["t1": ["id": "t1", "title": "The Lantern Road", "author": "Kit Lowe", "format": "epub",

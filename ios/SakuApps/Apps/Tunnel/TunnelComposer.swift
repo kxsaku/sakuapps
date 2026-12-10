@@ -11,6 +11,31 @@ struct PickedFile: Transferable {
         FileRepresentation(importedContentType: .image) { try copy($0.file) }
         FileRepresentation(importedContentType: .item) { try copy($0.file) }
     }
+    /// A dragged or pasted item, copied out before the provider's temporary file goes away.
+    static func fromProvider(_ p: NSItemProvider) async -> URL? {
+        let type = p.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .data) == true })
+            ?? p.registeredTypeIdentifiers.first ?? UTType.data.identifier
+        return await withCheckedContinuation { (cont: CheckedContinuation<URL?, Never>) in
+            _ = p.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+                guard let url else { cont.resume(returning: nil); return }
+                cont.resume(returning: (try? PickedFile.copy(url))?.url)
+            }
+        }
+    }
+
+    /// A pasted picture gets a findable, timestamped name (the website does the same for "image.png").
+    static func screenshot(_ img: UIImage) -> URL? {
+        guard let data = img.pngData() else { return nil }
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("send-" + UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let u = dir.appendingPathComponent("Screenshot \(f.string(from: Date())).png")
+            try data.write(to: u)
+            return u
+        } catch { return nil }
+    }
+
     static func copy(_ src: URL) throws -> PickedFile {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("send-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -71,6 +96,11 @@ struct Composer: View {
         }
         .task { if store.settings == nil { await store.loadSettings() } }
         .onChange(of: chatId) { _, _ in staged = [] }
+        .onChange(of: store.incoming[chatId]?.count ?? 0) { _, n in
+            guard n > 0, let urls = store.incoming[chatId] else { return }
+            store.incoming[chatId] = nil
+            stage(urls)
+        }
         .onReceive(recorder.$error) { e in if let e { store.toaster.show(e, tone: .bad) } }
     }
 
@@ -82,6 +112,14 @@ struct Composer: View {
                     Button { cameraOpen = true } label: { Label("Camera", systemImage: "camera") }
                 }
                 Button { filesOpen = true } label: { Label("Files", systemImage: "folder") }
+                Button(action: paste) { Label("Paste", systemImage: "doc.on.clipboard") }
+                if features?.clipboard_sync != false, staged.isEmpty,
+                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Divider()
+                    Button { store.pushClipboard(text) } label: {
+                        Label("Send to every device's clipboard", systemImage: "laptopcomputer.and.iphone")
+                    }
+                }
             } label: {
                 Image(systemName: "plus").font(.system(size: 18, weight: .semibold)).foregroundStyle(Palette.text)
                     .frame(width: 40, height: 40).background(Palette.surface3, in: Circle())
@@ -221,6 +259,19 @@ struct Composer: View {
                 }
             }
             sending = false
+        }
+    }
+
+    /// Pictures on the clipboard are staged as files; text goes into the box.
+    private func paste() {
+        let pb = UIPasteboard.general
+        if pb.hasImages, let imgs = pb.images, !imgs.isEmpty {
+            stage(imgs.compactMap { PickedFile.screenshot($0) })
+        } else if let t = pb.string, !t.isEmpty {
+            text += t
+            focused = true
+        } else {
+            store.toaster.show("Nothing to paste")
         }
     }
 

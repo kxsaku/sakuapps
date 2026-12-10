@@ -25,14 +25,31 @@ enum LaunchDemo {
             ["name": "builds", "socket": "default", "managed": false, "created_at": now - 3 * 86_400_000,
              "attached": true, "windows": 2, "is_claude": false, "commands": ["bash"]],
         ]
+        let authOK: [String: Any] = ["state": "ok", "ok": true, "dispatchable": true,
+                                     "message": "Logged in, 21 days left.", "days_left": 21.0]
+        let authExpiring: [String: Any] = ["state": "expiring", "ok": true, "dispatchable": true, "days_left": 3.0,
+                                           "message": "Claude Code's login on docker-host expires in 3 days. Run `claude` and `/login` to renew it."]
+        let passkeys: [[String: Any]] = [
+            ["id": 2, "label": "iPhone", "created_at": now - 40 * 86_400_000, "last_used_at": now - 86_400_000],
+            ["id": 1, "label": "Desktop", "created_at": now - 120 * 86_400_000, "last_used_at": NSNull()],
+        ]
+        let devices: [[String: Any]] = [
+            ["id": 2, "key_id": "demo", "label": "iPhone", "fingerprint": "7F3A-91C2",
+             "created_at": now - 86_400_000, "last_used_at": now - 25 * 60_000],
+            ["id": 1, "key_id": "demo-old", "label": "Old iPhone", "fingerprint": "C04E-2B19",
+             "created_at": now - 60 * 86_400_000, "last_used_at": now - 30 * 86_400_000],
+        ]
         Demo.register(host: LaunchStore.host) { method, path, _, body in
             switch (method, path) {
             case ("GET", "/api/status"):
-                return (200, ["unlocked": true, "has_pin": true, "default_model": "claude-opus-5-5", "default_cwd": "/home/saku",
-                              "models": Self.modelIds, "model_options": Self.modelOptions,
-                              "claude_auth": ["state": "ok", "ok": true, "dispatchable": true,
-                                              "message": "Logged in, 21 days left.", "days_left": 21.0] as [String: Any]]
-                       as [String: Any])
+                let auth = Demo.screen == "launch.authwarn" ? authExpiring : authOK
+                let status: [String: Any] = ["unlocked": true, "has_pin": true, "has_passkeys": true, "needs_enrollment": false,
+                                             "default_model": "claude-opus-5-5", "default_cwd": "/home/saku",
+                                             "models": Self.modelIds, "model_options": Self.modelOptions, "claude_auth": auth]
+                return (200, status)
+            case ("GET", "/api/auth/credentials"): return (200, ["passkeys": passkeys])
+            case ("POST", "/api/settings/pin"), ("POST", "/api/auth/pin"), ("POST", "/api/auth/lock"):
+                return (200, ["ok": true])
             case ("GET", "/api/sessions"): return (200, ["sessions": sessions])
             case ("POST", "/api/settings/model"): return (200, ["ok": true] as [String: Any])
             case ("GET", "/api/notify/setup"):
@@ -47,17 +64,23 @@ enum LaunchDemo {
                 return (200, ["ok": true, "session": name, "url": "https://claude.ai/code/session_DEMO",
                               "warning": NSNull()] as [String: Any])
             case ("GET", "/api/device/keys"):
-                return (200, ["devices": [["id": 1, "key_id": "demo", "label": "iPhone", "fingerprint": "7F3A-91C2",
-                                           "created_at": now - 86_400_000, "last_used_at": now - 25 * 60_000] as [String: Any]]])
+                return (200, ["devices": devices])
             case ("GET", "/api/audit"):
                 return (200, ["audit": [
                     ["ts": now - 25 * 60_000, "action": "Session dispatched", "target": "sl-1210-091502"] as [String: Any],
                     ["ts": now - 17 * 3_600_000, "action": "Session dispatched", "target": "sl-1209-183011"] as [String: Any],
+                    ["ts": now - 20 * 3_600_000, "action": "Session killed", "target": "`sl-1209-101500` on socket `sakulaunch`"] as [String: Any],
                     ["ts": now - 86_400_000, "action": "device.link", "target": "iPhone 7F3A-91C2"] as [String: Any],
+                    ["ts": now - 2 * 86_400_000, "action": "settings.model", "target": "claude-opus-5-5"] as [String: Any],
                 ]])
             default:
                 if path.hasSuffix("/url") { return (200, ["url": "https://claude.ai/code/session_DEMO"]) }
-                if method == "DELETE" { return (200, ["ok": true]) }
+                if method == "DELETE" {
+                    if path.hasPrefix("/api/sessions/"), let name = path.split(separator: "/").last.map(String.init) {
+                        sessions.removeAll { ($0["name"] as? String) == name }
+                    }
+                    return (200, ["ok": true])
+                }
                 return (404, ["error": "not in demo"])
             }
         }

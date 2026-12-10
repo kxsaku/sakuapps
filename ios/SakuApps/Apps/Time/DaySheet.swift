@@ -21,7 +21,7 @@ struct DaySheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
                     header
-                    if let day { results(day) }
+                    if let d = live { sitesCard(d) }
                     Card {
                         SectionLabel(text: "Plan")
                         statusPicker
@@ -39,12 +39,18 @@ struct DaySheet: View {
                             Text("Ends \(endText) on UKG").font(Type_.caption).foregroundStyle(Palette.text3)
                         }
                         Divider().overlay(Palette.line)
-                        TextField("", text: $note, prompt: Text("Note (optional)").foregroundColor(Palette.text3), axis: .vertical)
-                            .font(Type_.body).foregroundStyle(Palette.text).lineLimit(1...3)
+                        TextField("", text: $note, prompt: Text("Note (optional, used as the UKG late comment)").foregroundColor(Palette.text3),
+                                  axis: .vertical)
+                            .font(Type_.body).foregroundStyle(Palette.text).lineLimit(1...4)
+                            .onChange(of: note) { _, v in if v.count > 300 { note = String(v.prefix(300)) } }
+                        if note.count > 240 {
+                            Text("\(300 - note.count) characters left").font(Type_.caption).foregroundStyle(Palette.text3)
+                                .monospacedDigit()
+                        }
                     }
                     if let warn = catchupWarning { Banner(tone: .info, text: warn) }
                     Button(action: save) {
-                        if busy { ProgressView().tint(Palette.bg) } else { Text(day == nil ? "Save \(store.selected.count) days" : "Save") }
+                        if busy { ProgressView().tint(Palette.bg) } else { Text(day == nil ? "Save \(store.selected.count) day\(store.selected.count == 1 ? "" : "s")" : "Save") }
                     }
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(busy || !valid)
@@ -64,7 +70,7 @@ struct DaySheet: View {
             .confirmationDialog("Remove your change to this day?", isPresented: $confirmReset, titleVisibility: .visible) {
                 Button("Use the default plan", role: .destructive) { reset() }
             }
-            .sheet(item: $shot) { s in ShotViewer(store: store, name: s.name) }
+            .sheet(item: $shot) { s in ShotViewer(store: store, name: s.name, title: s.title) }
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
@@ -80,43 +86,106 @@ struct DaySheet: View {
                 .font(Type_.callout).foregroundStyle(Palette.text3)
             Text(day.map { Dates.format($0.date, "MMMM d") } ?? "\(store.selected.count) selected")
                 .font(Type_.display).foregroundStyle(Palette.text)
-            if let day {
+            if let day = live {
                 HStack(spacing: Space.s) {
                     if day.isOverride { Pill(text: "Changed by you", tone: .info) }
-                    if day.source == "holiday" { Pill(text: "Company holiday") }
+                    if day.source == "holiday" { Pill(text: "Federal holiday") }
                     if let a = store.month?.active[day.date] { Pill(text: a == "running" ? "Entering now" : "Queued", tone: .info) }
                 }
+                .animation(Motion.quick, value: store.month?.active[day.date])
+            } else {
+                Text(store.selected.sorted().map { Dates.format($0, "MMM d") }.joined(separator: ", "))
+                    .font(Type_.callout).foregroundStyle(Palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Saving doesn't enter anything. Tap Run afterwards to submit these days together.")
+                    .font(Type_.caption).foregroundStyle(Palette.text3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
-    @ViewBuilder private func results(_ day: Day) -> some View {
-        if day.ukg != nil || day.deltek != nil {
-            Card {
-                SectionLabel(text: "Entered")
-                siteRow("UKG", day.ukg)
+    /// The website's per-site panel: what will happen on UKG and Deltek, or what did happen, with every screenshot.
+    /// Re-reads the day from the store so it stays live while a run is going (the month refreshes every 8 s).
+    private func sitesCard(_ d: Day) -> some View {
+        let act = store.month?.active[d.date]
+        return Card {
+            SectionLabel(text: "UKG and Deltek")
+            if let act {
+                HStack(spacing: Space.s) {
+                    ProgressView().controlSize(.small).tint(Palette.info)
+                    Text(act == "running" ? "Entering this day on the sites right now…" : "Queued to run shortly…")
+                        .font(Type_.callout.weight(.medium)).foregroundStyle(Palette.info)
+                }
+                .transition(.opacity)
+            }
+            siteRow("ukg", d)
+            Divider().overlay(Palette.line)
+            siteRow("deltek", d)
+            if d.status == .holiday {
                 Divider().overlay(Palette.line)
-                siteRow("Deltek", day.deltek)
+                Text((d.source == "holiday" ? "\(d.note ?? "Holiday"): federal holiday. " : "")
+                     + "The bot leaves this day blank on both sites; you enter it yourself.")
+                    .font(Type_.caption).foregroundStyle(Palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .animation(Motion.standard, value: act)
     }
 
-    private func siteRow(_ name: String, _ r: SiteRun?) -> some View {
-        VStack(alignment: .leading, spacing: Space.s) {
+    private func siteRow(_ site: String, _ d: Day) -> some View {
+        let r: SiteRun? = site == "ukg" ? d.ukg : d.deltek
+        let name = SiteName.label(site)
+        return VStack(alignment: .leading, spacing: Space.s) {
             HStack {
                 Text(name).font(Type_.headline).foregroundStyle(Palette.text)
                 Spacer()
-                if let r { Pill(text: r.result.word, tone: r.result.tone) } else { Pill(text: "Not yet") }
-            }
-            if let m = r?.message, !m.isEmpty {
-                Text(m).font(Type_.caption).foregroundStyle(Palette.text2).fixedSize(horizontal: false, vertical: true)
-            }
-            if let shots = r?.screenshots, !shots.isEmpty {
-                Button { shot = ShotRef(name: shots.last!) } label: {
-                    Label("Last screenshot", systemImage: "photo").font(Type_.caption.weight(.medium))
+                if let r {
+                    if let h = r.hours {
+                        Text("\(h.hoursText) h").font(Type_.callout.monospacedDigit()).foregroundStyle(Palette.text2)
+                    }
+                    Pill(text: r.result.word, tone: r.result.chipTone)
+                } else {
+                    Pill(text: "Planned")
                 }
-                .foregroundStyle(accent)
             }
+            if let r {
+                if let m = r.message, !m.isEmpty {
+                    Text(m).font(Type_.caption).foregroundStyle(Palette.text2).fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                if !r.screenshots.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: Space.s) {
+                            ForEach(Array(r.screenshots.enumerated()), id: \.offset) { i, f in
+                                Button { shot = ShotRef(name: f, title: "\(name) shot \(i + 1)") } label: {
+                                    Label("Shot \(i + 1)", systemImage: "photo")
+                                        .font(Type_.caption.weight(.medium)).foregroundStyle(accent)
+                                        .padding(.horizontal, Space.m).frame(height: 30)
+                                        .background(accent.opacity(0.12), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                }
+            } else {
+                Text(planText(site, d)).font(Type_.caption).foregroundStyle(Palette.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Port of the website's "will enter ..." lines, using what is chosen in this sheet right now.
+    private func planText(_ site: String, _ d: Day) -> String {
+        let today = store.month?.today ?? d.date
+        let when = d.date < today ? "as soon as you save" : "at 4:00 PM"
+        switch status {
+        case .work: return "Will enter \(hours.hoursText) h \(when)."
+        case .holac:
+            return site == "ukg" ? "Will enter \(hours.hoursText) h as HOLAC (holiday hours) \(when)."
+                                 : "Nothing (holiday hours are 0 on Deltek)."
+        default: return "Nothing will be entered."
         }
     }
 
@@ -153,6 +222,9 @@ struct DaySheet: View {
 
     // MARK: logic
 
+    /// The day as the store has it now (live during runs), else the snapshot the sheet opened with.
+    private var live: Day? { day.map { store.day($0.date) ?? $0 } }
+
     private var startHM: String {
         let c = Calendar.current.dateComponents([.hour, .minute], from: start)
         let m = ((c.minute ?? 0) / 15) * 15
@@ -181,10 +253,17 @@ struct DaySheet: View {
 
     private func load() {
         let src = day ?? store.selected.sorted().first.flatMap { store.day($0) }
-        guard let src else { return }
-        status = src.status
-        hours = src.hours ?? (src.planned > 0 ? src.planned : 8)
-        note = src.note ?? ""
+        guard let src else { status = .holac; return }
+        if day == nil {
+            // Several days: like the website, start from the first day's Work / Holiday hours (else Holiday
+            // hours) and an empty note, so one day's note is not copied onto all of them.
+            status = src.status.hasHours ? src.status : .holac
+            note = ""
+        } else {
+            status = src.status
+            note = src.source == "holiday" ? "" : (src.note ?? "")     // the holiday name is not a note
+        }
+        hours = src.hours ?? 8
         let hm = (src.start ?? store.month?.default_start ?? "08:00").split(separator: ":").compactMap { Int($0) }
         if hm.count == 2 { start = Calendar.current.date(bySettingHour: hm[0], minute: hm[1], second: 0, of: Date()) ?? start }
     }
@@ -207,11 +286,12 @@ struct DaySheet: View {
     }
 }
 
-struct ShotRef: Identifiable { let name: String; var id: String { name } }
+struct ShotRef: Identifiable { let name: String; var title: String? = nil; var id: String { name } }
 
 struct ShotViewer: View {
     @ObservedObject var store: TimeStore
     let name: String
+    var title: String? = nil
     @State private var image: UIImage?
     @State private var failed = false
     @Environment(\.dismiss) private var dismiss
@@ -223,8 +303,19 @@ struct ShotViewer: View {
                 else { ProgressView().tint(Palette.text3).padding(60) }
             }
             .background(Palette.bg)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Close") { dismiss() } } }
-            .navigationTitle(name).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if let image {
+                        let pic = Image(uiImage: image)
+                        ShareLink(item: pic, preview: SharePreview(title ?? name, image: pic)) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .accessibilityLabel("Share screenshot")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) { Button("Close") { dismiss() } }
+            }
+            .navigationTitle(title ?? name).navigationBarTitleDisplayMode(.inline)
         }
         .task { image = await store.screenshot(name); failed = image == nil }
     }

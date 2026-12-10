@@ -66,7 +66,7 @@ final class AuditionPlayer: ObservableObject {
 
 struct MusicHealth: View {
     @ObservedObject var store: MusicStore
-    let goHome: () -> Void
+    var goHome: (() -> Void)? = nil                    // nil when pushed from the Library tab
     @AppStorage("music.healthSection") private var section = 0
 
     var body: some View {
@@ -79,7 +79,9 @@ struct MusicHealth: View {
         .background(Palette.bg)
         .navigationTitle("Library health")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
+        .toolbar {
+            if let goHome { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
+        }
         .onAppear {
             if Demo.isOn, Demo.screen == "music.dupes" { section = 1 }
             if Demo.isOn, Demo.screen == "music.review" || Demo.screen == "music.health" { section = 0 }
@@ -529,11 +531,11 @@ struct DupesList: View {
 
     private static let kinds: [(String, String, String)] = [
         ("duplicate", "Duplicates", "The same recording more than once."),
-        ("wrong_file", "Wrong file", "A file that plays a different song than its name says."),
-        ("name_clash", "Same name, different audio", "Two songs share a name but the audio differs."),
-        ("label", "Version label mismatch", "Same audio, but one is labelled as a different version."),
-        ("explicit", "Explicit vs clean", "An explicit and a clean copy of the same song."),
-        ("listen", "Needs a listen", "Probably the same song; the audio match isn't certain."),
+        ("wrong_file", "Wrong file", "Same audio filed under different song names \u{2014} one of them is mislabeled."),
+        ("name_clash", "Same name, different audio", "Same title and length, but the audio is a different recording."),
+        ("label", "Version label mismatch", "Same audio, but one is labeled as a remix/live/edit and the other isn\u{2019}t."),
+        ("explicit", "Explicit vs clean", "Same song, one tagged explicit and one clean."),
+        ("listen", "Needs a listen", "Similar but not conclusive \u{2014} compare by ear."),
     ]
 
     private var all: [MFinding] { (dupes?.groups ?? []) + (dupes?.pairs ?? []) }
@@ -557,6 +559,8 @@ struct DupesList: View {
                 .scrollIndicators(.hidden)
                 Text(Self.kinds.first { $0.0 == kind }?.2 ?? "").font(Type_.caption).foregroundStyle(Palette.text3)
                 if kind == "duplicate" && highGroups.count > 1 {
+                    Text("\(highGroups.count) high-confidence groups can be merged in one go, each keeping its recommended copy.")
+                        .font(Type_.caption).foregroundStyle(Palette.text2)
                     Button("Merge all \(highGroups.count) high-confidence groups") { mergeAllOpen = true }
                         .buttonStyle(SecondaryButtonStyle())
                 }
@@ -597,7 +601,8 @@ struct DupesList: View {
                 Text(d.finished == nil ? "No scan yet" : "\(all.count) findings in \((d.files ?? 0).formatted()) files")
                     .font(Type_.headline).foregroundStyle(Palette.text)
                 if let e = d.status?.error, d.status?.phase == "error" { Text("Last scan failed: \(e)").font(Type_.caption).foregroundStyle(Palette.bad) }
-                else if let f = d.finished { Text("Scanned \(MFmt.ago(f)) · every file fingerprinted").font(Type_.caption).foregroundStyle(Palette.text3) }
+                else if let f = d.finished { Text("Scanned \(MFmt.ago(f))" + (d.full_audio == false ? " · names only" : " · every file fingerprinted")).font(Type_.caption).foregroundStyle(Palette.text3) }
+                else { Text("Every file is fingerprinted, so matches are by audio, not by name.").font(Type_.caption).foregroundStyle(Palette.text3) }
             } else {
                 Placeholder(width: 200, height: 16)
             }
@@ -651,6 +656,14 @@ struct FindingSheet: View {
     @State private var confirmWrong: MCopy?
     @Environment(\.appAccent) private var accent
 
+    static let explain: [String: String] = [
+        "duplicate": "These files are the same recording. Keep one \u{2014} its playlist spots stay exactly where they are, and the other copies move to quarantine (restorable).",
+        "wrong_file": "These have the same audio but different song names, so one file is mislabeled \u{2014} it plays the wrong song. Listen, then send the wrong one to be re-fetched.",
+        "name_clash": "Same title and length, but the audio is different. One may be a different recording (a remix, alternate take, or the wrong song entirely).",
+        "label": "Same audio, but one copy is labeled as a different version (remix, live, edit\u{2026}). Usually a naming mistake.",
+        "explicit": "The same song tagged both explicit and clean. Keeping the explicit copy is recommended.",
+        "listen": "The audio is similar but not conclusively the same. Compare them.",
+    ]
     private var others: Int { max(finding.copies.count - 1, 0) }
     private var moveSpots: Int {
         finding.copies.filter { $0.id != keeper }.reduce(0) { $0 + ($1.playlists?.count ?? 0) }
@@ -664,10 +677,15 @@ struct FindingSheet: View {
                         Text(finding.title ?? "").font(Type_.title).foregroundStyle(Palette.text)
                         Text(finding.artist ?? "").font(Type_.callout).foregroundStyle(Palette.text2)
                     }
+                    Pill(text: finding.conf == "high" ? "High confidence" : finding.conf == "medium" ? "Likely" : "Unsure",
+                         tone: finding.conf == "high" ? .ok : .warn)
+                    if let ex = FindingSheet.explain[finding.kind] {
+                        Text(ex).font(Type_.callout).foregroundStyle(Palette.text2)
+                    }
                     Text("Audio match \(Int((finding.score ?? 0) * 100))%. Switching between copies keeps your place in the song.")
-                        .font(Type_.callout).foregroundStyle(Palette.text2)
-                    if let why = finding.why, !why.isEmpty {
-                        Text("Recommended because " + why.joined(separator: "; ")).font(Type_.caption).foregroundStyle(Palette.text3)
+                        .font(Type_.caption).foregroundStyle(Palette.text3)
+                    if finding.kind == "duplicate", let why = finding.why, !why.isEmpty {
+                        Text("Recommended because " + why.joined(separator: "; ") + ".").font(Type_.caption).foregroundStyle(Palette.text2)
                     }
                     if player.key != nil {
                         ProgressView(value: min(player.position, max(player.length, 1)), total: max(player.length, 1)).tint(accent)
@@ -719,7 +737,7 @@ struct FindingSheet: View {
                     if let e = c.explicit { Pill(text: e ? "Explicit tag" : "Clean tag", tone: e ? .neutral : .warn) }
                 }
                 Text([c.artist_dir, c.album_dir, c.file].compactMap { $0 }.joined(separator: " / ")).font(Type_.caption).foregroundStyle(Palette.text2)
-                Text([c.duration.map { MFmt.seconds($0) }, MFmt.bytes(c.size), c.plex_title.map { "Plex calls it \u{201C}\($0)\u{201D}" }].compactMap { $0 }.joined(separator: " · "))
+                Text([c.duration.map { MFmt.seconds($0) }, MFmt.bytes(c.size), c.plex_title.flatMap { $0 != c.title ? "Plex calls it \u{201C}\($0)\u{201D}" : nil }].compactMap { $0 }.joined(separator: " · "))
                     .font(Type_.caption).foregroundStyle(Palette.text3)
                 let pls = c.playlists ?? []
                 Text(pls.isEmpty ? "In no playlists" : "In \(pls.count) playlist\(pls.count == 1 ? "" : "s"): " + pls.compactMap(\.title).joined(separator: ", "))

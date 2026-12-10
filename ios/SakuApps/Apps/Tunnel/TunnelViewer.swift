@@ -23,7 +23,7 @@ struct TunnelViewer: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { i, it in
                     Group {
                         if it.kind == .video { VideoPage(store: store, item: it, active: i == index) }
-                        else { PhotoPage(store: store, item: it) }
+                        else { PhotoPage(store: store, item: it, active: i == index) }
                     }
                     .tag(i)
                 }
@@ -74,19 +74,25 @@ struct TunnelViewer: View {
     }
 }
 
-/// Preview first (instant, cached), then the original replaces it when it has downloaded.
+/// Preview first (instant, cached), then the original replaces it when it has downloaded. The original is
+/// fetched only for the page on screen, so the device tracker logs one "viewed" per photo actually opened
+/// (the website warms neighbours with ?pre=1 for the same reason).
 struct PhotoPage: View {
     @ObservedObject var store: TunnelStore
     let item: TItem
+    var active = true
     @State private var image: UIImage?
+    @State private var full = false
 
     var body: some View {
         ZoomableImage(image: image)
             .overlay { if image == nil { ProgressView().tint(.white) } }
-            .task(id: item.id) {
+            .task(id: "\(item.id)|\(active)") {
                 if image == nil { image = await store.images.load(item) }
-                if let u = await store.original(item, view: true), let full = UIImage(contentsOfFile: u.path) {
-                    image = await full.byPreparingForDisplay() ?? full
+                guard active, !full else { return }
+                if let u = await store.original(item, view: true), let f = UIImage(contentsOfFile: u.path) {
+                    image = await f.byPreparingForDisplay() ?? f
+                    full = true
                 }
             }
     }

@@ -21,6 +21,15 @@ final class MusicStore: ObservableObject {
     @Published var tracked: [MArtistMark] = []
     @Published var blocked: [MArtistMark] = []
     @Published var requested: Set<String> = []          // track ids just sent to the queue from this phone
+    @Published var playlists: [MPlaylist] = []
+    @Published var playlistsLoaded = false
+    @Published var trackers: [MTracker] = []
+    @Published var trackersLoaded = false
+    @Published var lyricsJob: MLyricsJob?
+    @Published var libStats: MLibraryStats?
+    @Published var recentDone: [Double] = []           // completion times seen live -> throughput + ETA
+    @Published var liveStream = false                  // the queue event stream is connected
+    @Published var lyricsPageOpen = false
 
     private static let pinKey = "music.pin"
 
@@ -52,6 +61,7 @@ final class MusicStore: ObservableObject {
         await loadMarks()
         await loadQueue()
         await loadReviewCount()
+        await pollLyricsJob()
     }
 
     private func reauthenticate() async throws {
@@ -201,7 +211,12 @@ final class MusicStore: ObservableObject {
 
     func loadQueue() async {
         do {
-            let q: [MQueueRow] = try await api.get("api/download/queue/snapshot")
+            var q: [MQueueRow] = try await api.get("api/download/queue/snapshot")
+            for i in q.indices {                       // keep the live step/format the event stream gave us
+                if let old = queue.first(where: { $0.id == q[i].id }), old.status == q[i].status {
+                    q[i].step = old.step; q[i].fmt = old.fmt
+                }
+            }
             if q != queue { queue = q }
             let live = Set(q.filter { ["pending", "downloading", "held"].contains($0.status) }.compactMap(\.spotify_id))
             requested = requested.filter { id in live.contains(id) || !q.contains(where: { $0.spotify_id == id }) }
@@ -340,6 +355,20 @@ final class PreviewPlayer: ObservableObject {
     }
 
     var toast: ((String) -> Void)?
+
+    /// Jump within the preview (tap/drag on the progress line, like the website's seek bar).
+    func seek(to seconds: Double) {
+        let len = duration
+        let t = min(max(seconds, 0), len)
+        position = t
+        player?.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// Preview length in seconds (30 until the item reports its own).
+    var duration: Double {
+        if let d = player?.currentItem?.duration.seconds, d.isFinite, d > 0 { return d }
+        return 30
+    }
 
     private func teardown() {
         player?.pause()

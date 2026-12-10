@@ -23,11 +23,17 @@ enum MusicDemo {
         }
         let albums = [album(1, "Night Bus Home", "2026", new: true), album(2, "Harbor Lights", "2024", owned: true),
                       album(3, "Small Hours", "2022"), album(4, "Static Bloom", "2021")]
+        // Release radar carries age + tracked flags (website shows "Tracked · 3d ago").
+        let ages = [2, 9, 40, 400]
+        let radar: [[String: Any]] = albums.indices.map { i in
+            var a = albums[i]; a["_daysAgo"] = ages[i]; a["_tracked"] = i != 2; a["_artist"] = "Lantern Avenue"; return a
+        }
         let artist: [String: Any] = ["id": "dz_artist_501", "name": "Lantern Avenue", "followers": ["total": 412_000],
                                      "images": [["url": "\(art)/5"]]]
         let queue: [[String: Any]] = [
             ["id": 91, "spotify_id": "dz_1003", "artist": "Lantern Avenue", "title": "Last Stop, Westbound", "album": "Night Bus Home",
-             "album_art_url": "\(art)/3", "status": "downloading", "progress": 0.5, "error": NSNull(), "created_at": now - 120],
+             "album_art_url": "\(art)/3", "status": "downloading", "progress": 0.5, "error": NSNull(), "created_at": now - 120,
+             "step": "Soulseek", "fmt": "flac"],
             ["id": 92, "spotify_id": "dz_1005", "artist": "Lantern Avenue", "title": "Overpass", "album": "Night Bus Home",
              "album_art_url": "\(art)/5", "status": "pending", "progress": 0, "error": NSNull(), "created_at": now - 100],
             ["id": 93, "spotify_id": "dz_1006", "artist": "Lantern Avenue", "title": "Slow Signals", "album": "Night Bus Home",
@@ -37,7 +43,13 @@ enum MusicDemo {
              "created_at": now - 9000],
             ["id": 70, "spotify_id": "dz_1004", "artist": "Lantern Avenue", "title": "Glass Harbor", "album": "Harbor Lights",
              "album_art_url": "\(art)/4", "status": "done", "progress": 1, "error": NSNull(), "created_at": now - 20000,
-             "completed_at": now - 19000, "file_size": 31_200_000],
+             "completed_at": now - 19000, "file_size": 31_200_000, "track_number": 3],
+            ["id": 71, "spotify_id": "dz_1001", "artist": "Lantern Avenue", "title": "Streetlight Hymn", "album": "Harbor Lights",
+             "album_art_url": "\(art)/4", "status": "done", "progress": 1, "error": NSNull(), "created_at": now - 20000,
+             "completed_at": now - 19500, "file_size": 29_800_000, "track_number": 1, "duration_ms": 201_000],
+            ["id": 72, "spotify_id": "dz_2002", "artist": "Mira Vale", "title": "Saltwater Static", "album": "Undertow",
+             "album_art_url": "\(art)/1", "status": "done", "progress": 1, "error": NSNull(), "created_at": now - 4000,
+             "completed_at": now - 3500, "file_size": 33_100_000, "playlist_name": "Coastal Drive", "duration_ms": 252_000],
         ]
         let reviewItems: [[String: Any]] = [
             ["id": 12, "artist": "June Atlas", "title": "Static Bloom", "album": "Field Notes", "source": "Soulseek", "kind": "unverified",
@@ -61,6 +73,7 @@ enum MusicDemo {
         }
         Demo.register(host: MusicStore.host) { method, path, query, body in
             if path.hasPrefix("/demo/art/") { return (200, TunnelDemo.picture(seed: Int(path.split(separator: "/").last ?? "0") ?? 0)) }
+            if let r = MusicDemoMore.handle(method, path, query, now: now, art: art, tracks: tracks, albums: radar) { return r }
             switch (method, path) {
             case ("GET", "/api/auth/status"): return (200, ["unlocked": true, "pin_set": true])
             case ("GET", "/api/spotify/search"):
@@ -84,7 +97,7 @@ enum MusicDemo {
                 return (200, ["yourArtists": [["id": "dz_artist_501", "name": "Lantern Avenue", "image": "\(art)/5", "tracked": true],
                                               ["id": "dz_artist_502", "name": "June Atlas", "image": "\(art)/2", "tracked": false],
                                               ["id": "dz_artist_503", "name": "The Quiet Hours", "image": "\(art)/3", "tracked": true]],
-                              "hero": hero, "releaseRadar": albums,
+                              "hero": hero, "releaseRadar": radar,
                               "discoveryShelves": [["title": "Because you like Lantern Avenue", "seed": "Lantern Avenue",
                                                     "seedId": "dz_artist_501", "items": Array(tracks.prefix(4))]]] as [String: Any])
             case ("GET", "/api/review"):

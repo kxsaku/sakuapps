@@ -142,7 +142,8 @@ enum LearnDemo {
             convo(79, "Problem Set 9 regrade", "Dr. Fenn", "I've updated your score on question 4.", -80, false, "DATA 140 : Statistics in Practice"),
         ]
 
-        Demo.register(host: LearnStore.host) { method, path, query, _ in
+        Demo.register(host: LearnStore.host) { method, path, query, body in
+            if let r = LearnDemoParts.handle(method, path, query, body) { return r }
             switch (method, path) {
             case ("GET", "/api/auth/status"): return (200, ["unlocked": true, "pin_set": true])
             case ("GET", "/api/dashboard"): return (200, dashboard)

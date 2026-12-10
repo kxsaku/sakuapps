@@ -1,7 +1,9 @@
 import SwiftUI
 
-enum MusicRoute: Hashable { case artist(String), album(String), tracked }
-enum MusicTab: Hashable { case search, explore, downloads, health }
+enum MusicRoute: Hashable {
+    case artist(String), album(String), tracked, health, lyrics, playlist(String), tracker(Int)
+}
+enum MusicTab: Hashable { case search, explore, library, playlists, downloads }
 
 private struct MusicNavKey: EnvironmentKey { static let defaultValue: (MusicRoute) -> Void = { _ in } }
 extension EnvironmentValues {
@@ -61,26 +63,52 @@ struct MusicTabs: View {
                 .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(MusicTab.search)
             stack(.explore) { MusicExplore(store: store, goHome: goHome) }
                 .tabItem { Label("Explore", systemImage: "sparkles") }.tag(MusicTab.explore)
-            stack(.downloads) { MusicDownloads(store: store, goHome: goHome) { tab = .health } }
-                .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }.tag(MusicTab.downloads)
-                .badge(store.queue.filter { $0.status == "downloading" || $0.status == "pending" }.count)
-            stack(.health) { MusicHealth(store: store, goHome: goHome) }
-                .tabItem { Label("Library health", systemImage: "checkmark.seal") }.tag(MusicTab.health)
+            stack(.library) { MusicLibrary(store: store, goHome: goHome) }
+                .tabItem { Label("Library", systemImage: "music.note.house") }.tag(MusicTab.library)
                 .badge(store.openReviews ?? 0)
+            stack(.playlists) { MusicPlaylists(store: store, goHome: goHome) }
+                .tabItem { Label("Playlists", systemImage: "music.note.list") }.tag(MusicTab.playlists)
+            stack(.downloads) { MusicDownloads(store: store, goHome: goHome) { open(.library, [.health]) } }
+                .tabItem { Label("Queue", systemImage: "arrow.down.circle") }.tag(MusicTab.downloads)
+                .badge(store.queue.filter { $0.status == "downloading" || $0.status == "pending" }.count)
         }
         .tint(accent)
         .overlay(alignment: .bottom) {
-            PreviewBar(store: store, preview: store.preview).padding(.bottom, 54)
+            VStack(spacing: Space.s) {
+                LyricsPill(store: store) { open(.library, [.lyrics]) }
+                PreviewBar(store: store, preview: store.preview)
+            }
+            .padding(.bottom, 54)
+            .animation(Motion.standard, value: store.lyricsJob?.isRunning == true)
+        }
+        // Live queue: the same event stream the website keeps open on every page.
+        .task { await store.streamQueue() }
+        // The lyrics pill follows a server-side job from any screen (website: 4 s while running, 60 s idle).
+        .task {
+            while !Task.isCancelled {
+                let j = await store.pollLyricsJob()
+                try? await Task.sleep(nanoseconds: j?.isRunning == true ? 4_000_000_000 : 60_000_000_000)
+            }
         }
         .onAppear {
             guard Demo.isOn, let s = Demo.screen else { return }
             switch s {
-            case "music.explore": tab = .explore
+            case "music.explore", "music.explore.genre": tab = .explore
             case "music.downloads": tab = .downloads
-            case "music.health", "music.review", "music.dupes": tab = .health
+            case "music.health", "music.review", "music.dupes": open(.library, [.health])
+            case "music.library", "music.library.tracks", "music.library.album": tab = .library
+            case "music.lyrics": open(.library, [.lyrics])
+            case "music.playlists", "music.import", "music.import.live": tab = .playlists
+            case "music.playlist", "music.playlist.select", "music.playlist.merge": open(.playlists, [.playlist("pl_road")])
+            case "music.tracker", "music.tracker.activity", "music.tracker.settings": open(.playlists, [.tracker(1)])
             default: break
             }
         }
+    }
+
+    private func open(_ t: MusicTab, _ path: [MusicRoute]) {
+        paths[t] = path
+        tab = t
     }
 
     private func stack<V: View>(_ t: MusicTab, @ViewBuilder _ v: () -> V) -> some View {
@@ -90,6 +118,10 @@ struct MusicTabs: View {
                 case .artist(let id): ArtistPage(store: store, artistId: id)
                 case .album(let id): AlbumPage(store: store, albumId: id)
                 case .tracked: TrackedArtists(store: store)
+                case .health: MusicHealth(store: store)
+                case .lyrics: LyricsManager(store: store)
+                case .playlist(let key): PlaylistPage(store: store, key: key)
+                case .tracker(let id): TrackerPage(store: store, trackerId: id)
                 }
             }
         }
@@ -154,6 +186,7 @@ struct TrackRow: View {
     @Environment(\.appAccent) private var accent
 
     @Environment(\.musicNavigate) private var navigate
+    @State private var details = false
 
     init(store: MusicStore, track: MTrack, number: Int? = nil, showArt: Bool = true) {
         _store = ObservedObject(wrappedValue: store)
@@ -197,11 +230,23 @@ struct TrackRow: View {
         .onTapGesture { store.preview.toggle(track) }
         .contextMenu {
             Button { store.preview.toggle(track) } label: { Label(isCurrent && preview.playing ? "Pause preview" : "Play preview", systemImage: "play") }
+            Button { details = true } label: { Label("Song details and lyrics", systemImage: "text.quote") }
             if let a = track.artists?.first, let id = a.routeId {
                 Button { navigate(.artist(id)) } label: { Label("Go to \(a.name ?? "artist")", systemImage: "person") }
             }
             if let al = track.album?.id?.value, al.hasPrefix("dz_album") {
                 Button { navigate(.album(al)) } label: { Label("Go to album", systemImage: "square.stack") }
+            }
+        }
+        .task {
+            guard Demo.isOn, Demo.screen == "music.track", track.id == "dz_1001", number == nil, !details else { return }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            details = true
+        }
+        .sheet(isPresented: $details) {
+            TrackDetailSheet(store: store, track: track) { r in
+                // Let the sheet finish closing before the page is pushed.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { navigate(r) }
             }
         }
     }
@@ -210,6 +255,7 @@ struct TrackRow: View {
 struct AlbumCard: View {
     let album: MAlbumSummary
     var width: CGFloat = 140
+    @Environment(\.appAccent) private var accent
     var body: some View {
         NavigationLink(value: MusicRoute.album(album.id)) {
             VStack(alignment: .leading, spacing: 6) {
@@ -226,6 +272,13 @@ struct AlbumCard: View {
                 Text(album.name ?? "").font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text).lineLimit(1)
                 Text([album.artistLine, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1)
+                if album._daysAgo != nil || album._tracked == true {
+                    // Release radar: how fresh it is, and whether it's from an artist you track.
+                    HStack(spacing: 6) {
+                        if album._tracked == true { Text("Tracked").font(Type_.micro.weight(.bold)).foregroundStyle(accent) }
+                        Text(MFmt2.relDays(album._daysAgo)).font(Type_.micro).foregroundStyle(Palette.text3)
+                    }
+                }
             }
             .frame(width: width, alignment: .leading)
         }
@@ -285,9 +338,20 @@ struct PreviewBar: View {
                     }
                     .padding(.horizontal, Space.m).padding(.vertical, Space.s)
                     GeometryReader { g in
-                        Rectangle().fill(accent).frame(width: g.size.width * min(preview.position / 30, 1))
+                        // Tap or drag anywhere on the line to jump (the line is thin; the hit area is not).
+                        ZStack(alignment: .bottomLeading) {
+                            Rectangle().fill(Palette.line).frame(height: 3)
+                            Rectangle().fill(accent).frame(width: g.size.width * min(preview.position / max(preview.duration, 1), 1), height: 3)
+                        }
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                            guard g.size.width > 0 else { return }
+                            preview.seek(to: Double(v.location.x / g.size.width) * preview.duration)
+                        })
                     }
-                    .frame(height: 2)
+                    .frame(height: 16)
+                    .accessibilityLabel("Preview position")
                 }
                 .background(Palette.surface3, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
                 .clipShape(RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
@@ -346,7 +410,7 @@ struct MusicSearch: View {
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .task(id: query) { await run() }
         .sheet(isPresented: $genreOpen) { if let genre { GenreSheet(store: store, genre: genre) } }
-        .onAppear { if Demo.isOn, query.isEmpty, Demo.screen == "music" || Demo.screen == "music.search" { query = "Lantern" } }
+        .onAppear { if Demo.isOn, query.isEmpty, Demo.screen == "music" || Demo.screen == "music.search" || Demo.screen == "music.track" || Demo.screen == "music.lyrics.pill" { query = "Lantern" } }
     }
 
     private func run() async {
@@ -368,14 +432,14 @@ struct MusicSearch: View {
         let tracks = r.tracks?.items ?? []
         let albums = r.albums?.items ?? []
         if tracks.isEmpty && albums.isEmpty && (r.artists?.items ?? []).isEmpty {
-            EmptyNote(text: "No results found.").padding(.horizontal, Space.l)
+            EmptyNote(text: "No results found").padding(.horizontal, Space.l)
         }
         if let g = genre, let name = g.genre {
             Button { genreOpen = true } label: {
                 Card {
                     SectionLabel(text: "Genre")
                     Text(name).font(Type_.title).foregroundStyle(Palette.text)
-                    Text("\(g.total ?? g.tracks?.count ?? 0) trending tracks").font(Type_.caption).foregroundStyle(Palette.text3)
+                    Text(g.total.map { "\($0.formatted()) trending tracks" } ?? "Trending now").font(Type_.caption).foregroundStyle(Palette.text3)
                 }
             }
             .buttonStyle(.plain).padding(.horizontal, Space.l)
@@ -417,21 +481,42 @@ struct MusicSearch: View {
         }
     }
 
-    /// Same rule as the website: a strong name match with enough fans, else the first song's artist.
+    /// Same rule as the website (pages/Search.jsx topResult): best-scoring name match that clears its fan bar,
+    /// else the first song's artist when that artist has 10K+ fans.
     static func topArtist(_ r: MSearch, _ q: String) -> MArtist? {
         let ql = q.lowercased().trimmingCharacters(in: .whitespaces)
-        let short = !ql.contains(" ") && ql.count <= 5
-        var best: (MArtist, Int)?
-        for a in r.artists?.items ?? [] {
-            let n = (a.name ?? "").lowercased()
-            let fans = a.followers?.total ?? 0
-            var score = 0
-            if n == ql, fans >= (short ? 50_000 : 1_000) { score = 100 }
-            else if n.hasPrefix(ql), ql.count >= 3, fans >= (short ? 100_000 : 5_000) { score = 80 }
-            else if ql.split(separator: " ").allSatisfy({ n.contains($0) }), fans >= 50_000 { score = 70 }
-            if score > (best?.1 ?? 0) { best = (a, score) }
+        guard !ql.isEmpty else { return nil }
+        let words = ql.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let short = words.count == 1 && ql.count <= 5
+        func score(_ n: String) -> Int {
+            if n == ql { return 100 }
+            if words.count >= 2 && n.hasPrefix(ql) { return 90 }
+            if ql.count >= 3 && n.hasPrefix(ql) { return 80 }
+            if words.count >= 2 && words.allSatisfy({ n.contains($0) }) { return 70 }
+            if n.contains(ql) && ql.count >= 5 { return 30 }
+            return 0
         }
-        return best?.0
+        func clears(_ s: Int, _ fans: Int) -> Bool {
+            if s >= 100 { return fans >= (short ? 50_000 : 1_000) }
+            if s >= 80 { return fans >= (short ? 100_000 : 5_000) }
+            if s >= 70 { return fans >= 50_000 }
+            if s >= 30 { return fans >= 100_000 }
+            return false
+        }
+        let artists = r.artists?.items ?? []
+        var best: MArtist?
+        var bestScore = 0
+        for a in artists {
+            let s = score((a.name ?? "").lowercased())
+            if s > bestScore && clears(s, a.followers?.total ?? 0) { best = a; bestScore = s }
+        }
+        if let best { return best }
+        if let ta = r.tracks?.items.first?.artists?.first?.name?.lowercased(),
+           let full = artists.first(where: { ($0.name ?? "").lowercased() == ta }),
+           (full.followers?.total ?? 0) >= 10_000 {
+            return full
+        }
+        return nil
     }
 }
 
@@ -478,6 +563,7 @@ struct MusicExplore: View {
     @State private var error: String?
     @State private var shuffling = false
     @State private var confirmAlbum: MAlbumSummary?
+    @State private var heroIndex = 0
 
     var body: some View {
         ScrollView {
@@ -543,6 +629,7 @@ struct MusicExplore: View {
                             }
                         }
                     }
+                    GenreBrowse(store: store)
                 } else if error == nil {
                     LoadingBlock(height: 220).padding(.horizontal, Space.l)
                     VStack(spacing: Space.m) { ForEach(0..<4, id: \.self) { _ in LoadingRow() } }
@@ -551,6 +638,7 @@ struct MusicExplore: View {
             .padding(.top, Space.m)
             .padding(.bottom, 110)
         }
+        .defaultScrollAnchor(Demo.isOn && Demo.screen == "music.explore.genre" ? .bottom : .top)
         .background(Palette.bg)
         .refreshable { await load(force: true) }
         .navigationTitle("Explore")
@@ -566,8 +654,9 @@ struct MusicExplore: View {
     }
 
     private func heroRow(_ hero: [MAlbumSummary]) -> some View {
-        TabView {
-            ForEach(hero.prefix(6)) { a in
+        let slides = Array(hero.prefix(6))
+        return TabView(selection: $heroIndex) {
+            ForEach(Array(slides.enumerated()), id: \.element.id) { i, a in
                 ZStack(alignment: .bottomLeading) {
                     AsyncImage(url: a.images?.first?.url.flatMap(URL.init(string:))) { p in
                         if let i = p.image { i.resizable().scaledToFill() } else { Palette.surface2 }
@@ -588,10 +677,18 @@ struct MusicExplore: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: Radius.l, style: .continuous))
                 .padding(.horizontal, Space.l)
+                .tag(i)
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .automatic))
         .frame(height: 260)
+        .task(id: heroIndex) {
+            // Advance every 5 s like the website; a manual swipe restarts the wait.
+            guard !Demo.isOn, slides.count > 1 else { return }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.standard) { heroIndex = (heroIndex + 1) % slides.count }
+        }
     }
 
     private func load(force: Bool) async {
@@ -794,8 +891,8 @@ struct TrackedArtists: View {
     @ObservedObject var store: MusicStore
     var body: some View {
         List {
-            Section("Tracked") {
-                if store.tracked.isEmpty { Text("No tracked artists yet. Open an artist and tap Track artist.").foregroundStyle(Palette.text3) }
+            Section {
+                if store.tracked.isEmpty { Text("No tracked artists yet. Open any artist and tap Track artist to track them.").foregroundStyle(Palette.text3) }
                 ForEach(store.tracked) { a in
                     NavigationLink(value: MusicRoute.artist(a.artist_id)) {
                         HStack(spacing: Space.m) {
@@ -805,9 +902,13 @@ struct TrackedArtists: View {
                     }
                     .swipeActions { Button("Remove", role: .destructive) { Task { await store.untrack(a.artist_id) } } }
                 }
+            } header: {
+                Text("Tracked Artists")
+            } footer: {
+                Text("New releases from tracked artists are always surfaced first.")
             }
-            Section("Not recommended") {
-                if store.blocked.isEmpty { Text("Nobody.").foregroundStyle(Palette.text3) }
+            Section("Do Not Recommend") {
+                if store.blocked.isEmpty { Text("Nobody is blocked.").foregroundStyle(Palette.text3) }
                 ForEach(store.blocked) { a in
                     HStack {
                         Text(a.name ?? a.artist_id).foregroundStyle(Palette.text)
@@ -820,7 +921,7 @@ struct TrackedArtists: View {
         }
         .scrollContentBackground(.hidden)
         .background(Palette.bg)
-        .navigationTitle("Your artists")
+        .navigationTitle("Tracked Artists")
         .navigationBarTitleDisplayMode(.inline)
         .task { await store.loadMarks() }
     }

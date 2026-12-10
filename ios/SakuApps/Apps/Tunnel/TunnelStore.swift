@@ -1,4 +1,5 @@
 import CryptoKit
+import LocalAuthentication
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -6,7 +7,8 @@ import UniformTypeIdentifiers
 /// SakuTunnel: chats of messages and files shared between the owner's devices.
 /// Server: ~/sakutunnel/backend. Sign-in is the SakuTunnel password, once; the 30-day session cookie
 /// renews itself on use, and the saved password signs back in if the session is ever gone.
-/// Live updates come from polling the chat list (cheap) and refetching a thread only when it changed.
+/// Live updates come from the server's Socket.IO channel (TunnelSocket, like the website), with polling of the
+/// chat list as a safety net (refetching a thread only when it changed).
 @MainActor
 final class TunnelStore: ObservableObject {
     static let host = "sakutunnel.saku.local"
@@ -25,6 +27,27 @@ final class TunnelStore: ObservableObject {
     @Published var devices: [TDevice] = []
     @Published var settings: TSettings?
     @Published var uploads: [Int: [Upload]] = [:]           // per chat, files being sent
+    /// Files dropped on a thread, waiting for that chat's composer to stage them.
+    @Published var incoming: [Int: [URL]] = [:]
+    /// Bumped whenever something may have gone into or out of Trash (the Trash screen reloads on it).
+    @Published var trashTick = 0
+    /// A chat deleted on another device while it was open here: its screen closes itself.
+    @Published var goneChat: Int?
+    /// The in-app lock (Settings > Auto-lock, or Lock now). The session stays valid; only the screen is covered.
+    @Published var locked = false
+    @Published var hasPin = false
+    @Published var hasPasskeys = false
+    private var statusAutolock: Int?
+    private var lastActivity = Date()
+    private var lockTask: Task<Void, Never>?
+    lazy var socket: TunnelSocket = {
+        let s = TunnelSocket(base: self.api.base)
+        s.onEvent = { [weak self] name, data in self?.socketEvent(name, data) }
+        s.onConnect = { [weak self] again in
+            if again { Task { await self?.resync() } }
+        }
+        return s
+    }()
 
     private static let passwordKey = "tunnel.password"
     private var pollTask: Task<Void, Never>?
@@ -42,13 +65,16 @@ final class TunnelStore: ObservableObject {
             // Always first: identifies this phone as a device and sets its st_device cookie.
             let s: TStatus = try await api.get("api/auth/status")
             me = s.device?.id
+            note(s)
             if !s.authenticated {
                 guard Keychain.get(Self.passwordKey) != nil else { gate = .signIn; return }
                 try await reauthenticate()
             }
             gate = .open
+            if Demo.isOn, Demo.screen == "tunnel.lock" { locked = true }
             await refresh()
             startPolling()
+            startAutolock()
         } catch is CancellationError {
             return
         } catch APIError.unauthorized {
@@ -73,11 +99,7 @@ final class TunnelStore: ObservableObject {
         do {
             try await api.raw("POST", "api/auth/login", json: ["password": password], retry: false)
             Keychain.set(password, for: Self.passwordKey)
-            let s: TStatus = try await api.get("api/auth/status")
-            me = s.device?.id
-            withAnimation(Motion.standard) { gate = .open }
-            await refresh()
-            startPolling()
+            try await opened()
             return nil
         } catch APIError.server(let status, let msg) {
             return status == 401 ? "Wrong password" : msg
@@ -86,29 +108,212 @@ final class TunnelStore: ObservableObject {
         }
     }
 
+    /// After any successful sign-in (password or pairing link): who am I, then load and go live.
+    private func opened() async throws {
+        let s: TStatus = try await api.get("api/auth/status")
+        me = s.device?.id
+        note(s)
+        bump()
+        withAnimation(Motion.standard) { gate = .open; locked = false }
+        await refresh()
+        startPolling()
+        startAutolock()
+    }
+
+    private func note(_ s: TStatus) {
+        hasPin = s.has_pin ?? false
+        hasPasskeys = s.has_passkeys ?? false
+        statusAutolock = s.autolock_min
+    }
+
+    /// Sign in with a pairing link (or its bare token) shown by another signed-in device (Pair a device).
+    /// The link works once and expires 10 minutes after it was made.
+    func claimPair(_ link: String) async -> String? {
+        let raw = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = URLComponents(string: raw)?.queryItems?.first(where: { $0.name == "token" })?.value ?? raw
+        guard !token.isEmpty, !token.contains("/") else { return "That isn't a pairing link." }
+        do {
+            try await api.raw("POST", "api/pair/claim", json: ["token": token], retry: false)
+            try await opened()
+            return nil
+        } catch APIError.server(let status, let msg) {
+            return status == 400 ? "That pairing link is invalid or has expired. Make a new one on the other device." : msg
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func signOut() async {
         stopPolling()
+        lockTask?.cancel(); lockTask = nil
+        locked = false
         try? await api.raw("POST", "api/auth/logout", retry: false)
         Keychain.set(nil, for: Self.passwordKey)
         chats = nil; items = [:]; images.clear()
         gate = .signIn
     }
 
-    // MARK: polling (instead of the socket: iOS doesn't keep sockets alive in the background anyway)
+    // MARK: live updates (socket while on screen; polling as the safety net; both stop in the background)
 
     var openChat: Int?
 
     func startPolling() {
         pollTask?.cancel()
+        socket.start()
         pollTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 guard let self, !Task.isCancelled else { return }
+                tick += 1
+                // With the live socket up, polling is only a slow safety net.
+                if self.socket.connected && tick % 6 != 0 { continue }
                 await self.loadChats(quiet: true)
             }
         }
     }
-    func stopPolling() { pollTask?.cancel(); pollTask = nil }
+    func stopPolling() { pollTask?.cancel(); pollTask = nil; socket.stop() }
+
+    /// Catch up after the socket dropped and came back (live events are not replayed).
+    func resync() async {
+        await loadChats(quiet: true)
+        if let c = openChat { await loadItems(c) }
+    }
+
+    // MARK: live events (same handling as the website's store)
+
+    private func socketEvent(_ name: String, _ data: Any?) {
+        let d = data as? [String: Any]
+        switch name {
+        case "item:new":
+            if let it = Self.decode(d?["item"], as: TItem.self), items[it.chat_id] != nil {
+                withAnimation(Motion.standard) { upsert(it) }
+            }
+            if d?["restored"] as? Bool == true { trashTick += 1 }
+            Task { await loadChats(quiet: true) }
+        case "item:update":
+            if let it = Self.decode(data, as: TItem.self), items[it.chat_id]?.contains(where: { $0.id == it.id }) == true {
+                upsert(it)
+            }
+        case "item:delete":
+            if let id = d?["id"] as? Int {
+                withAnimation(Motion.standard) { drop([id]) }
+                if d?["permanent"] as? Bool == true { images.forget(id) }
+            }
+            trashTick += 1
+            Task { await loadChats(quiet: true) }
+        case "chat:new":
+            trashTick += 1
+            Task { await loadChats(quiet: true) }
+        case "chat:update":
+            Task { await loadChats(quiet: true) }
+        case "chat:delete":
+            if let id = d?["id"] as? Int {
+                withAnimation(Motion.standard) { chats?.removeAll { $0.id == id } }
+                if openChat == id { goneChat = id }
+            }
+            trashTick += 1
+            Task { await loadChats(quiet: true) }
+        case "trash:empty":
+            trashTick += 1
+        case "items:bulk":
+            trashTick += 1
+            Task { await resync() }
+        case "settings:update":
+            Task { await loadSettings() }
+        case "clipboard":
+            if let t = d?["text"] as? String, !t.isEmpty {
+                UIPasteboard.general.string = t
+                toaster.show("Clipboard synced from another device")
+            }
+        default: break
+        }
+    }
+
+    private static func decode<T: Decodable>(_ v: Any?, as type: T.Type) -> T? {
+        guard let v, JSONSerialization.isValidJSONObject(v),
+              let data = try? JSONSerialization.data(withJSONObject: v) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    /// Puts text on the clipboard of every other signed-in device (Settings > Clipboard sync).
+    func pushClipboard(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if Demo.isOn || socket.emit("clipboard", ["text": t]) {
+            toaster.show("Pushed to all devices", tone: .ok)
+        } else {
+            toaster.show("Not connected to the other devices right now. Try again in a moment.", tone: .bad)
+        }
+    }
+
+    // MARK: in-app lock (the website's auto-lock and Lock button)
+
+    var autolockMinutes: Int { settings?.autolock_min ?? statusAutolock ?? 15 }
+
+    func bump() { lastActivity = Date() }
+
+    func lockNow() { withAnimation(Motion.standard) { locked = true } }
+
+    private func startAutolock() {
+        lockTask?.cancel()
+        bump()
+        guard !Demo.isOn else { return }
+        lockTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                let mins = self.autolockMinutes
+                if self.gate == .open, !self.locked, mins > 0,
+                   Date().timeIntervalSince(self.lastActivity) > Double(mins) * 60 {
+                    self.lockNow()
+                }
+            }
+        }
+    }
+
+    private func unlocked() {
+        bump()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        withAnimation(Motion.standard) { locked = false }
+    }
+
+    func unlock(pin: String) async -> String? {
+        struct R: Decodable { let ok: Bool }
+        do {
+            let r: R = try await api.send("POST", "api/auth/pin", json: ["pin": pin])
+            if r.ok { unlocked(); return nil }
+            return "Wrong PIN"
+        } catch { return error.localizedDescription }
+    }
+
+    func unlock(password: String) async -> String? {
+        do {
+            try await api.raw("POST", "api/auth/login", json: ["password": password], retry: false)
+            Keychain.set(password, for: Self.passwordKey)
+            unlocked()
+            return nil
+        } catch APIError.server(let status, let msg) {
+            return status == 401 ? "Wrong password" : msg
+        } catch { return error.localizedDescription }
+    }
+
+    /// Face ID (or the iPhone passcode): this app's stand-in for the website's passkey unlock.
+    func unlockWithDevice() async -> String? {
+        let ctx = LAContext()
+        var err: NSError?
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &err) else {
+            return "Face ID isn't available on this iPhone."
+        }
+        do {
+            if try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock SakuTunnel") {
+                unlocked(); return nil
+            }
+            return "Not unlocked"
+        } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel {
+            return nil
+        } catch { return error.localizedDescription }
+    }
 
     func refresh() async {
         await loadChats(quiet: false)
@@ -163,12 +368,22 @@ final class TunnelStore: ObservableObject {
 
     // MARK: chats
 
-    func createChat(_ title: String) async -> TChat? {
+    /// Nil plus the reason when it failed (the New chat sheet shows it, like the website's modal).
+    func createChat(_ title: String) async -> Result<TChat, Error> {
         do {
             let c: TChat = try await api.send("POST", "api/chats", json: ["title": String(title.prefix(120))])
             await loadChats(quiet: true)
-            return c
-        } catch { toaster.show(error.localizedDescription, tone: .bad); return nil }
+            return .success(c)
+        } catch { return .failure(error) }
+    }
+
+    /// The chat (or, with nil, everything) as one ZIP: every file plus manifest.json with the messages.
+    func export(_ chat: TChat?) async -> URL? {
+        let path = chat.map { "api/export?chat=\($0.id)" } ?? "api/export"
+        let name = chat.map { "\($0.title.replacingOccurrences(of: "/", with: "-")).zip" } ?? "sakutunnel-full-export.zip"
+        do { return try await api.download(path, as: name, timeout: 1800) }
+        catch is CancellationError { return nil }
+        catch { toaster.show(error.localizedDescription, tone: .bad); return nil }
     }
 
     func patchChat(_ id: Int, _ body: [String: Any]) async {
@@ -307,6 +522,10 @@ final class TunnelStore: ObservableObject {
 
     /// Sends files one after another; the caption rides on the first, and 2+ files share an album id.
     func send(files: [URL], caption: String, to chat: Int) async -> Bool {
+        bump()
+        // Keep going for a while if the app is sent to the background mid-upload.
+        let background = BackgroundWork(name: "SakuTunnel upload")
+        defer { background.end() }
         let group: String? = files.count > 1 ? Self.groupId() : nil
         var rows = files.map { Upload(name: $0.lastPathComponent, size: Self.size($0)) }
         uploads[chat] = rows
@@ -337,7 +556,11 @@ final class TunnelStore: ObservableObject {
 
     func clearFailedUploads(_ chat: Int) { uploads[chat] = nil }
 
+    /// 8 MiB, as the website: small files go in one request, bigger ones in 8 MiB chunks (each a whole
+    /// number of the server's 1 MiB encryption segments; only the last may be shorter).
     private static let small = 8 * 1024 * 1024
+    /// Uploads that failed part-way, per file, so a retry carries on from the last chunk the server has.
+    private var resumable: [String: String] = [:]
 
     private func upload(_ file: URL, chat: Int, caption: String?, group: String?,
                         progress: @escaping (Double) -> Void) async throws -> TItem {
@@ -361,16 +584,30 @@ final class TunnelStore: ObservableObject {
                                                contentType: "multipart/form-data; boundary=\(boundary)", timeout: 300)
             return try api.decodeJSON(data)
         }
-        // Chunked: 8 MiB pieces, strictly in order, each with its SHA-256; resumable from /status.
-        let total = Int(ceil(Double(size) / Double(Self.small)))
-        let initReply: TUploadInit = try await api.send("POST", "api/upload/init", json: [
-            "chat_id": chat, "filename": name, "total_chunks": total, "mime": mime, "size": size,
-        ])
-        let uid = initReply.upload_id
-        let chunk = initReply.chunk_size
+        // Chunked: 8 MiB pieces, strictly in order, each with its SHA-256 (the server checks every chunk,
+        // encrypts it and appends it to the stored file). Resumes from /status after a failure.
+        let chunk = Self.small
+        let total = Int(ceil(Double(size) / Double(chunk)))
+        let mtime = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?
+            .timeIntervalSince1970 ?? 0
+        let key = "\(chat)|\(name)|\(size)|\(mtime)"
+        var uploadId = resumable[key]
+        var idx = 0
+        if let u = uploadId {
+            if let st: TUploadStatus = try? await api.get("api/upload/\(u)/status") { idx = st.next } else { uploadId = nil }
+        }
+        if uploadId == nil {
+            let initReply: TUploadInit = try await api.send("POST", "api/upload/init", json: [
+                "chat_id": chat, "filename": name, "total_chunks": total, "mime": mime, "size": size,
+            ])
+            uploadId = initReply.upload_id
+            resumable[key] = initReply.upload_id
+            idx = 0
+        }
+        guard let uid = uploadId else { throw APIError.offline("Upload could not start") }
         let fh = try FileHandle(forReadingFrom: file)
         defer { try? fh.close() }
-        var idx = 0
+        progress(Double(idx) / Double(total) * 0.97)
         do {
             while idx < total {
                 try Task.checkCancellation()
@@ -391,6 +628,7 @@ final class TunnelStore: ObservableObject {
                         idx = st.next
                         break
                     } catch APIError.server(let status, let msg) where status == 400 || status == 404 {
+                        if status == 404 { resumable[key] = nil }            // the server no longer knows it
                         throw APIError.server(status: status, message: msg)
                     } catch is CancellationError {
                         throw CancellationError()
@@ -405,9 +643,14 @@ final class TunnelStore: ObservableObject {
             var done: [String: Any] = [:]
             if let caption { done["caption"] = caption }
             if let group { done["group"] = group }
-            return try await api.send("POST", "api/upload/\(uid)/complete", json: done, timeout: 300)
+            let item: TItem = try await api.send("POST", "api/upload/\(uid)/complete", json: done, timeout: 300)
+            resumable[key] = nil
+            return item
         } catch {
-            if error is CancellationError { try? await api.raw("DELETE", "api/upload/\(uid)", retry: false) }
+            if error is CancellationError {
+                resumable[key] = nil
+                try? await api.raw("DELETE", "api/upload/\(uid)", retry: false)
+            }
             throw error
         }
     }
@@ -423,7 +666,8 @@ final class TunnelStore: ObservableObject {
 
     // MARK: search, trash, devices, settings
 
-    func search(_ q: String, kind: String?, pinned: Bool, tag: String?, chat: Int?) async throws -> [TItem] {
+    func search(_ q: String, kind: String?, pinned: Bool, tag: String?, chat: Int?,
+                device: Int? = nil, since: Date? = nil) async throws -> [TItem] {
         var c = URLComponents()
         var qi: [URLQueryItem] = []
         if !q.isEmpty { qi.append(.init(name: "q", value: q)) }
@@ -431,6 +675,8 @@ final class TunnelStore: ObservableObject {
         if pinned { qi.append(.init(name: "pinned", value: "1")) }
         if let tag { qi.append(.init(name: "tag", value: tag)) }
         if let chat { qi.append(.init(name: "chat_id", value: String(chat))) }
+        if let device { qi.append(.init(name: "device_id", value: String(device))) }
+        if let since { qi.append(.init(name: "since", value: String(Int(since.timeIntervalSince1970 * 1000)))) }
         c.queryItems = qi
         return try await api.get("api/search" + (qi.isEmpty ? "" : "?" + (c.percentEncodedQuery ?? "")))
     }
@@ -482,6 +728,28 @@ final class TunnelStore: ObservableObject {
         } catch APIError.server(let s, let m) { return s == 403 ? "Current password is wrong" : m }
         catch { return error.localizedDescription }
     }
+    func setPin(_ pin: String?) async -> Bool {
+        do {
+            try await api.raw("POST", "api/settings/pin", json: ["pin": pin ?? ""])
+            hasPin = !(pin ?? "").isEmpty
+            toaster.show(hasPin ? "PIN saved" : "PIN removed", tone: .ok)
+            return true
+        } catch { toaster.show(error.localizedDescription, tone: .bad); return false }
+    }
+
+    func passkeys() async throws -> [TPasskey] {
+        let r: TPasskeys = try await api.get("api/auth/webauthn/credentials")
+        return r.passkeys
+    }
+
+    func removePasskey(_ p: TPasskey) async -> Bool {
+        do {
+            try await api.raw("DELETE", "api/auth/webauthn/credentials/\(p.id)")
+            toaster.show("Passkey removed", tone: .ok)
+            return true
+        } catch { toaster.show("Could not remove passkey: \(error.localizedDescription)", tone: .bad); return false }
+    }
+
     func pairLink(alias: String) async -> String? {
         struct P: Decodable { let url: String }
         do {
@@ -539,5 +807,21 @@ final class TunnelImages {
     }
     private func release() {
         if waiters.isEmpty { running -= 1 } else { waiters.removeFirst().resume() }
+    }
+}
+
+/// Asks iOS for extra time to finish an upload when the app leaves the screen.
+@MainActor
+final class BackgroundWork {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }

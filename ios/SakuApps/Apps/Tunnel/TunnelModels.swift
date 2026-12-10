@@ -42,7 +42,7 @@ struct TItem: Codable, Identifiable, Equatable {
     var hasPreview: Bool { preview_url != nil }
     var title: String {
         if let f = filename, !f.isEmpty { return f }
-        if let t = text, !t.isEmpty { return String(t.prefix(60)) }
+        if let t = text, !t.isEmpty { return String(Plain.text(t).prefix(60)) }
         return kind.rawValue.capitalized
     }
     var aspect: CGFloat {
@@ -65,7 +65,7 @@ struct TChat: Codable, Identifiable, Equatable {
 
     var preview: String {
         guard let k = last_kind else { return "No messages yet" }
-        let p = (last_preview ?? "").replacingOccurrences(of: "\n", with: " ")
+        let p = Plain.text(last_preview ?? "")
         switch k {
         case "text", "link": return p.isEmpty ? "Message" : p
         case "image": return p.isEmpty ? "Photo" : "Photo: \(p)"
@@ -106,6 +106,7 @@ struct TStatus: Codable {
     let authenticated: Bool
     let has_passkeys: Bool?
     let has_pin: Bool?
+    let autolock_min: Int?
     let device: Me?
 }
 
@@ -115,6 +116,7 @@ struct TSettings: Codable, Equatable {
     var exif_strip: Bool?
     var dedup_detect: Bool?
     var autolock_min: Int?
+    var theme: String?
     var features: TFeatures?
     let storage: TStorage?
     let nas_available: Bool?
@@ -124,6 +126,29 @@ struct TTrashChat: Codable, Identifiable, Equatable { let id: Int; let title: St
 struct TTrash: Codable { let items: [TItem]; let chats: [TTrashChat]; let retention_days: Int? }
 struct TTag: Codable, Hashable { let tag: String; let count: Int }
 struct TUploadInit: Codable { let upload_id: String; let chunk_size: Int }
+struct TUploadStatus: Codable { let next: Int }
+struct TPasskey: Codable, Identifiable, Equatable { let id: Int; let label: String; let created_at: Double; let last_used_at: Double? }
+struct TPasskeys: Codable { let passkeys: [TPasskey] }
+
+/// One-line plain text for previews and titles: markdown marks are noise there (the website's plainText).
+enum Plain {
+    private static let rules: [(String, String)] = [
+        ("(?i)```[a-z]*\\n?", ""),
+        ("`([^`]*)`", "$1"),
+        ("!?\\[([^\\]]*)\\]\\([^)]*\\)", "$1"),
+        ("(\\*\\*|__|~~)(.+?)\\1", "$2"),
+        ("(^|\\s)[*_]([^*_\\s][^*_]*)[*_](?=\\s|$)", "$1$2"),
+        ("(?m)^\\s{0,3}(#{1,6}|>|[-*+]|\\d+\\.)\\s+", ""),
+        ("\\s+", " "),
+    ]
+    static func text(_ s: String) -> String {
+        var out = s
+        for (pattern, template) in rules {
+            out = out.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
 
 enum Bytes {
     static func text(_ n: Int) -> String {
@@ -141,6 +166,13 @@ enum TTime {
         if cal.isDate(d, inSameDayAs: now) { f.dateFormat = "h:mm a" }
         else if now.timeIntervalSince(d) < 6 * 86400 { f.dateFormat = "EEE" }
         else { f.dateFormat = "MMM d" }
+        return f.string(from: d)
+    }
+    /// The website's fmtTime: the time today, otherwise the date and the time.
+    static func stamp(_ ms: Double) -> String {
+        let d = Date(timeIntervalSince1970: ms / 1000)
+        let f = DateFormatter()
+        f.dateFormat = Calendar.current.isDate(d, inSameDayAs: now) ? "h:mm a" : "MMM d, h:mm a"
         return f.string(from: d)
     }
     static func clock(_ ms: Double) -> String {

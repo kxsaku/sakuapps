@@ -149,6 +149,11 @@ struct MQueueRow: Decodable, Identifiable, Equatable {
     let batch_id: String?
     let file_size: Int?
     let playlist_name: String?
+    let track_number: Int?
+    let duration_ms: Int?
+    /// Live-only (from the queue event stream): the step the worker is on and the file format it got.
+    var step: String?
+    var fmt: String?
 }
 
 struct MActivity: Decodable, Equatable {
@@ -262,6 +267,7 @@ struct MCopy: Decodable, Identifiable, Equatable {
     let artist_dir: String?
     let album_dir: String?
     let file: String?
+    let title: String?
     let plex_title: String?
     let quality: String?
     let lossless: Bool?
@@ -291,6 +297,7 @@ struct MDupes: Decodable {
         var scanning: Bool { !["idle", "done", "error", nil].contains(phase) }
     }
     let files: Int?
+    let full_audio: Bool?
     let finished: Double?
     let groups: [MFinding]?
     let pairs: [MFinding]?

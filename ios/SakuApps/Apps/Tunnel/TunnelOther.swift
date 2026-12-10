@@ -5,12 +5,16 @@ import SwiftUI
 struct TunnelSearch: View {
     @ObservedObject var store: TunnelStore
     let goHome: () -> Void
+    var openChat: ((Int) -> Void)? = nil
     let openItem: (_ chat: Int, _ item: Int) -> Void
     @State private var query = ""
     @State private var kind: String?
     @State private var pinned = false
     @State private var tag: String?
     @State private var chat: Int?
+    @State private var device: Int?
+    @State private var since: Date?
+    @State private var sinceOpen = false
     @State private var tags: [TTag] = []
     @State private var results: [TItem]?
     @State private var error: String?
@@ -20,20 +24,47 @@ struct TunnelSearch: View {
                                               .init(value: "image", label: "Photos"), .init(value: "video", label: "Videos"),
                                               .init(value: "audio", label: "Audio"), .init(value: "file", label: "Files"),
                                               .init(value: "link", label: "Links")]
-    private var filtered: Bool { !query.isEmpty || kind != nil || pinned || tag != nil || chat != nil }
+    private var filtered: Bool { !query.isEmpty || kind != nil || pinned || tag != nil || chat != nil || device != nil || since != nil }
+    /// Chats whose name matches (the website's command palette lists them alongside the hits).
+    private var chatHits: [TChat] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty, openChat != nil else { return [] }
+        return (store.chats ?? []).filter { $0.title.localizedCaseInsensitiveContains(q) }
+    }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: []) {
                 filters.padding(.bottom, Space.s)
                 if let error { Banner(tone: .bad, text: error).padding(.horizontal, Space.l) }
+                if !chatHits.isEmpty {
+                    SectionLabel(text: "Chats").padding(.horizontal, Space.l).padding(.top, Space.s)
+                    ForEach(chatHits) { c in
+                        Button { openChat?(c.id) } label: {
+                            HStack(spacing: Space.m) {
+                                Image(systemName: "bubble.left").font(.system(size: 17)).foregroundStyle(Palette.text2)
+                                    .frame(width: 44, height: 44)
+                                    .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(c.title).font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text).lineLimit(1)
+                                    Text("\(c.item_count) items").font(Type_.caption).foregroundStyle(Palette.text3)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, Space.l).padding(.vertical, Space.m)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowPressStyle())
+                    }
+                    SectionLabel(text: "Messages and files").padding(.horizontal, Space.l).padding(.top, Space.s)
+                }
                 if let results {
                     if results.isEmpty {
                         EmptyNote(text: filtered ? "Nothing matches. Try fewer filters." : "Nothing stored yet.")
                             .padding(Space.xl)
                     }
                     ForEach(results) { it in
-                        Button { openItem(it.chat_id, it.id) } label: { SearchRow(store: store, item: it) }
+                        Button { openItem(it.chat_id, it.id) } label: { SearchRow(store: store, item: it, showSnippet: !query.isEmpty) }
                             .buttonStyle(RowPressStyle())
                     }
                 } else {
@@ -47,16 +78,47 @@ struct TunnelSearch: View {
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
-        .task(id: "\(query)|\(kind ?? "")|\(pinned)|\(tag ?? "")|\(chat ?? 0)") {
+        .task(id: "\(query)|\(kind ?? "")|\(pinned)|\(tag ?? "")|\(chat ?? 0)|\(device ?? 0)|\(since?.timeIntervalSince1970 ?? 0)") {
             if !query.isEmpty { try? await Task.sleep(nanoseconds: 250_000_000) }
             guard !Task.isCancelled else { return }
             do {
-                let r = try await store.search(query, kind: kind, pinned: pinned, tag: tag, chat: chat)
+                let r = try await store.search(query, kind: kind, pinned: pinned, tag: tag, chat: chat,
+                                               device: device, since: since)
                 withAnimation(Motion.quick) { results = r; error = nil }
             } catch is CancellationError {
             } catch let e { error = e.localizedDescription }
         }
         .task { tags = await store.tags() }
+        .sheet(isPresented: $sinceOpen) { sinceSheet }
+    }
+
+    private var sinceSheet: some View {
+        NavigationStack {
+            DatePicker("Since", selection: Binding(get: { since ?? Calendar.current.startOfDay(for: TTime.now) },
+                                                   set: { since = Calendar.current.startOfDay(for: $0) }),
+                       in: ...TTime.now, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .tint(Palette.info)
+                .padding(Space.l)
+                .background(Palette.bg)
+                .navigationTitle("Since")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Any time") { since = nil; sinceOpen = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            if since == nil { since = Calendar.current.startOfDay(for: TTime.now) }
+                            sinceOpen = false
+                        }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private static func sinceLabel(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "MMM d, yyyy"
+        return "Since " + f.string(from: d)
     }
 
     private var filters: some View {
@@ -74,6 +136,17 @@ struct TunnelSearch: View {
                         ChipLabel(text: chat.flatMap { id in store.chats?.first { $0.id == id }?.title } ?? "Every chat",
                                   on: chat != nil, menu: true)
                     }
+                    Menu {
+                        Button("Any device") { device = nil }
+                        ForEach(store.devices) { d in Button(d.name) { device = d.id } }
+                    } label: {
+                        ChipLabel(text: device.flatMap { id in store.devices.first { $0.id == id }?.name } ?? "Any device",
+                                  on: device != nil, menu: true)
+                    }
+                    Button { sinceOpen = true } label: {
+                        ChipLabel(text: since.map { Self.sinceLabel($0) } ?? "Since", on: since != nil, menu: true)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, Space.l)
             }
@@ -123,6 +196,7 @@ struct ChipLabel: View {
 struct SearchRow: View {
     @ObservedObject var store: TunnelStore
     let item: TItem
+    var showSnippet = true
     var body: some View {
         HStack(alignment: .top, spacing: Space.m) {
             Group {
@@ -136,7 +210,7 @@ struct SearchRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title.replacingOccurrences(of: "\n", with: " ")).font(Type_.callout.weight(.medium))
                     .foregroundStyle(Palette.text).lineLimit(1)
-                if let s = item.snippet { Text(Self.highlight(s)).font(Type_.caption).foregroundStyle(Palette.text2).lineLimit(2) }
+                if showSnippet, let s = item.snippet { Text(Self.highlight(s)).font(Type_.caption).foregroundStyle(Palette.text2).lineLimit(2) }
                 Text(meta).font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -201,7 +275,7 @@ struct DevicesView: View {
                                         Text(d.name).font(Type_.headline).foregroundStyle(Palette.text)
                                         if d.id == store.me { Pill(text: "This iPhone", tone: .info) }
                                     }
-                                    Text("\(d.dtype) · last seen \(d.last_seen.map { TTime.short($0) } ?? "never")")
+                                    Text(Self.subline(d))
                                         .font(Type_.caption).foregroundStyle(Palette.text3)
                                     Text("\(d.uploads ?? 0) sent · \(d.downloads ?? 0) received")
                                         .font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3)
@@ -238,6 +312,15 @@ struct DevicesView: View {
         }
     }
 
+    /// "Windows · last seen 4:02 PM": the type is only repeated when the device has its own name.
+    static func subline(_ d: TDevice) -> String {
+        var prefix = ""
+        if let a = d.alias, !a.isEmpty, a != d.dtype { prefix = d.dtype + " · " }
+        let seen: String
+        if let t = d.last_seen { seen = TTime.stamp(t) } else { seen = "never" }
+        return prefix + "last seen " + seen
+    }
+
     static func symbol(_ t: String) -> String {
         switch t {
         case "iPhone": return "iphone"
@@ -267,8 +350,9 @@ struct DeviceDetail: View {
                         SectionLabel(text: "Device")
                         row("Type", d.dtype)
                         if let ip = d.last_ip { row("Last address", ip) }
+                        if let m = d.mac, !m.isEmpty { row("MAC", m) }
                         if let t = d.tailscale_node { row("Tailscale", t) }
-                        row("Last seen", d.last_seen.map { TTime.short($0) } ?? "never")
+                        row("Last seen", d.last_seen.map { TTime.stamp($0) } ?? "never")
                     }
                 }
                 if let events {
@@ -276,6 +360,7 @@ struct DeviceDetail: View {
                     let got = events.filter { ["download", "copy", "view"].contains($0.action) }
                     section("Sent from this device (\(sent.count))", sent)
                     section("Opened, saved or copied here (\(got.count))", got)
+                    if events.isEmpty { EmptyNote(text: "No activity yet.").padding(.horizontal, Space.s) }
                 } else { LoadingBlock() }
             }
             .padding(Space.l)
@@ -310,10 +395,10 @@ struct DeviceDetail: View {
             if list.isEmpty { EmptyNote(text: "No activity yet.") }
             ForEach(list.prefix(100)) { e in
                 HStack(alignment: .firstTextBaseline) {
-                    Text("\(Self.verb(e.action)) \(e.filename ?? e.detail ?? "")").font(Type_.callout)
-                        .foregroundStyle(Palette.text).lineLimit(1)
+                    Text(Self.verb(e.action) + (e.filename.map { ": \($0)" } ?? e.detail.map { ": \($0)" } ?? ""))
+                        .font(Type_.callout).foregroundStyle(Palette.text).lineLimit(1)
                     Spacer()
-                    Text(TTime.short(e.created_at)).font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3)
+                    Text(TTime.stamp(e.created_at)).font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3)
                 }
             }
         }
@@ -328,7 +413,7 @@ struct DeviceDetail: View {
         case "view": return "Viewed"
         case "delete": return "Deleted"
         case "restore": return "Restored"
-        default: return a.capitalized
+        default: return a
         }
     }
 }
@@ -342,57 +427,58 @@ struct TunnelSettings: View {
     @State private var newPassword = ""
     @State private var pwMessage: (String, Tone)?
     @State private var confirmSignOut = false
+    @State private var lockMin = ""
+    @State private var pin = ""
+    @State private var passkeys: [TPasskey]?
+    @State private var removing: TPasskey?
+    @State private var share: ShareTarget?
+    @State private var exporting = false
+    @FocusState private var lockFocused: Bool
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.l) {
                 storage
-                Card {
-                    SectionLabel(text: "Behaviour")
-                    let st = store.settings
-                    toggle("Link previews", "Show a card for links you send.", st?.features?.unfurl, fallback: true) { saveFeature("unfurl", $0) }
-                    Divider().overlay(Palette.line)
-                    toggle("Remove photo location data", "Strips EXIF from photos up to 8 MB.", st?.exif_strip, fallback: false) { v in
-                        Task { await store.saveSettings(["exif_strip": v]) }
-                    }
-                    Divider().overlay(Palette.line)
-                    toggle("Flag duplicates", "Marks a file you already sent before.", st?.dedup_detect, fallback: true) { v in
-                        Task { await store.saveSettings(["dedup_detect": v]) }
-                    }
-                    Divider().overlay(Palette.line)
-                    toggle("Camera button", nil, st?.features?.camera, fallback: true) { saveFeature("camera", $0) }
-                    Divider().overlay(Palette.line)
-                    toggle("Voice notes", nil, st?.features?.voice, fallback: true) { saveFeature("voice", $0) }
-                }
-                NavigationLink(value: TunnelRoute.trash) {
-                    Card {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Trash").font(Type_.headline).foregroundStyle(Palette.text)
-                                Text("Restore deleted items, or destroy them for good.").font(Type_.caption).foregroundStyle(Palette.text3)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.text3)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                password
+                security
+                behaviour
+                features
+                data
                 Button("Sign out of SakuTunnel on this iPhone") { confirmSignOut = true }
                     .buttonStyle(SecondaryButtonStyle())
             }
             .padding(Space.l)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Palette.bg)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
-        .task { await store.loadSettings() }
-        .refreshable { await store.loadSettings() }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { store.lockNow() } label: { Image(systemName: "lock") }.accessibilityLabel("Lock now")
+            }
+        }
+        .task {
+            await store.loadSettings()
+            await loadPasskeys()
+        }
+        .refreshable { await store.loadSettings(); await loadPasskeys() }
+        .onChange(of: lockFocused) { _, f in if !f { saveLock() } }
+        .sheet(item: $share) { ShareSheet(urls: $0.urls).ignoresSafeArea() }
         .confirmationDialog("Sign out?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await store.signOut() } }
         } message: { Text("You'll need the SakuTunnel password to sign in again.") }
+        .alert(removing.map { "Remove the passkey \u{201C}\($0.label)\u{201D}?" } ?? "",
+               isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                guard let p = removing else { return }
+                Task { if await store.removePasskey(p) { await loadPasskeys() } }
+            }
+        } message: { Text("You can still unlock with your password or PIN.") }
     }
+
+    // MARK: storage
 
     @ViewBuilder private var storage: some View {
         Card {
@@ -408,7 +494,9 @@ struct TunnelSettings: View {
                         if stg > 0 { Rectangle().fill(Palette.warn).frame(width: g.size.width * stg / total) }
                     }
                 }
-                .frame(height: 8).clipShape(Capsule())
+                .frame(height: 8)
+                .background(Palette.surface3)
+                .clipShape(Capsule())
                 .opacity(st == nil ? 0.3 : 1)
                 HStack(spacing: Space.l) {
                     legend(Palette.info, "Files", st?.blobs)
@@ -416,9 +504,10 @@ struct TunnelSettings: View {
                     if stg > 0 { legend(Palette.warn, "Waiting for NAS", st?.staging) }
                 }
                 HStack(spacing: 6) {
-                    Circle().fill(s.nas_available == false ? Palette.bad : Palette.ok).frame(width: 7, height: 7)
-                    Text(s.nas_available == false ? "NAS unreachable. New files are held on the server until it's back." : "NAS connected")
+                    Circle().fill(s.nas_available == true ? Palette.ok : Palette.warn).frame(width: 7, height: 7)
+                    Text(s.nas_available == true ? "NAS connected" : "NAS unreachable. New files are held on the server until it is back.")
                         .font(Type_.caption).foregroundStyle(Palette.text2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
                 Placeholder(height: 8); Placeholder(width: 200)
@@ -430,6 +519,205 @@ struct TunnelSettings: View {
         HStack(spacing: 5) {
             Circle().fill(c).frame(width: 7, height: 7)
             Text("\(name) \(bytes.map { Bytes.text($0) } ?? "…")").font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text2)
+        }
+    }
+
+    // MARK: security
+
+    private var security: some View {
+        Card {
+            SectionLabel(text: "Security")
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Passkeys").font(Type_.body).foregroundStyle(Palette.text)
+                Text(passkeySummary).font(Type_.caption).foregroundStyle(Palette.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let passkeys, !passkeys.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(passkeys) { p in
+                        HStack(spacing: Space.m) {
+                            Image(systemName: "person.badge.key").font(.system(size: 15)).foregroundStyle(Palette.text3)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(p.label).font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text)
+                                Text("Added \(TTime.stamp(p.created_at)), " + (p.last_used_at.map { "last used \(TTime.stamp($0))" } ?? "never used"))
+                                    .font(Type_.caption).foregroundStyle(Palette.text3)
+                            }
+                            Spacer(minLength: Space.s)
+                            Button { removing = p } label: {
+                                Image(systemName: "trash").font(.system(size: 15)).foregroundStyle(Palette.bad)
+                                    .frame(width: 36, height: 36)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove passkey \(p.label)")
+                        }
+                        .padding(.vertical, 6)
+                    }
+                }
+            }
+            Divider().overlay(Palette.line)
+            HStack(alignment: .center, spacing: Space.m) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Auto-lock").font(Type_.body).foregroundStyle(Palette.text)
+                    Text("Minutes of inactivity before locking. 0 turns it off.").font(Type_.caption).foregroundStyle(Palette.text3)
+                }
+                Spacer(minLength: Space.s)
+                TextField("", text: $lockMin, prompt: Text("\(store.autolockMinutes)").foregroundColor(Palette.text3))
+                    .keyboardType(.numberPad)
+                    .multilineTextAlignment(.center)
+                    .font(Type_.body.monospacedDigit()).foregroundStyle(Palette.text)
+                    .frame(width: 64, height: 40)
+                    .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
+                    .focused($lockFocused)
+                    .accessibilityLabel("Auto-lock minutes")
+            }
+            Divider().overlay(Palette.line)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text("PIN").font(Type_.body).foregroundStyle(Palette.text)
+                Text(store.hasPin ? "A PIN is set. Enter a new one to change it." : "A short code for unlocking this app quickly.")
+                    .font(Type_.caption).foregroundStyle(Palette.text3)
+                HStack(spacing: Space.s) {
+                    field(SecureField("", text: $pin, prompt: Text("PIN").foregroundColor(Palette.text3)).keyboardType(.numberPad))
+                    Button("Save PIN") {
+                        let p = pin
+                        Task { if await store.setPin(p) { pin = "" } }
+                    }
+                    .buttonStyle(SecondaryButtonStyle(compact: true))
+                    .disabled(pin.isEmpty)
+                }
+                if store.hasPin {
+                    Button("Remove PIN") { Task { _ = await store.setPin(nil) } }
+                        .font(Type_.callout).foregroundStyle(Palette.bad)
+                }
+            }
+            Divider().overlay(Palette.line)
+            VStack(alignment: .leading, spacing: Space.s) {
+                Text("Password").font(Type_.body).foregroundStyle(Palette.text)
+                field(SecureField("", text: $current, prompt: Text("Current").foregroundColor(Palette.text3)).textContentType(.password))
+                field(SecureField("", text: $newPassword, prompt: Text("New").foregroundColor(Palette.text3)).textContentType(.newPassword))
+                if let m = pwMessage { Text(m.0).font(Type_.caption).foregroundStyle(m.1.color) }
+                Button("Change password") {
+                    Task {
+                        if let e = await store.changePassword(current: current, new: newPassword) { pwMessage = (e, .bad) }
+                        else { pwMessage = ("Password changed", .ok); current = ""; newPassword = "" }
+                    }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(current.isEmpty || newPassword.isEmpty)
+            }
+        }
+    }
+
+    private func field<V: View>(_ v: V) -> some View {
+        v.font(Type_.body).foregroundStyle(Palette.text)
+            .padding(.horizontal, Space.l).frame(height: 46)
+            .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+    }
+
+    private var passkeySummary: String {
+        let base = "Face ID, Touch ID or Windows Hello on the SakuTunnel website. Add one there; in this app Face ID unlocks SakuTunnel directly."
+        guard let passkeys else { return "Loading" }
+        return passkeys.isEmpty ? base : "\(passkeys.count) set up. " + base
+    }
+
+    private func loadPasskeys() async {
+        if let p = try? await store.passkeys() { withAnimation(Motion.quick) { passkeys = p } }
+        else if passkeys == nil { passkeys = [] }
+    }
+
+    private func saveLock() {
+        guard !lockMin.isEmpty else { return }
+        let v = max(0, Int(lockMin) ?? 0)
+        lockMin = ""
+        Task { await store.saveSettings(["autolock_min": v]) }
+    }
+
+    // MARK: appearance and behaviour
+
+    private var behaviour: some View {
+        Card {
+            SectionLabel(text: "Appearance and behavior")
+            let st = store.settings
+            HStack(spacing: Space.m) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Website theme").font(Type_.body).foregroundStyle(Palette.text)
+                    Text("How the SakuTunnel website looks. This app keeps the SakuApps look.")
+                        .font(Type_.caption).foregroundStyle(Palette.text3)
+                }
+                Spacer(minLength: Space.s)
+                Picker("Website theme", selection: Binding(get: { st?.theme ?? "dark" },
+                                                           set: { v in Task { await store.saveSettings(["theme": v]) } })) {
+                    Text("Dark").tag("dark")
+                    Text("Light").tag("light")
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+                .disabled(st == nil)
+            }
+            Divider().overlay(Palette.line)
+            toggle("Remove photo location data", "Strips location and camera details from photos you store.",
+                   st?.exif_strip, fallback: false) { v in Task { await store.saveSettings(["exif_strip": v]) } }
+            Divider().overlay(Palette.line)
+            toggle("Flag duplicates", "Marks a file that is already stored.", st?.dedup_detect, fallback: false) { v in
+                Task { await store.saveSettings(["dedup_detect": v]) }
+            }
+            Divider().overlay(Palette.line)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Notifications").font(Type_.body).foregroundStyle(Palette.text)
+                Text("SakuTunnel notifies through the website (web push). Turn them on there, in Settings; this app can't receive web push.")
+                    .font(Type_.caption).foregroundStyle(Palette.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var features: some View {
+        Card {
+            SectionLabel(text: "Features")
+            let f = store.settings?.features
+            toggle("Link previews", nil, f?.unfurl, fallback: true) { saveFeature("unfurl", $0) }
+            Divider().overlay(Palette.line)
+            toggle("Clipboard sync between devices", nil, f?.clipboard_sync, fallback: true) { saveFeature("clipboard_sync", $0) }
+            Divider().overlay(Palette.line)
+            toggle("Camera button", nil, f?.camera, fallback: true) { saveFeature("camera", $0) }
+            Divider().overlay(Palette.line)
+            toggle("Voice notes", nil, f?.voice, fallback: true) { saveFeature("voice", $0) }
+        }
+    }
+
+    private var data: some View {
+        Card {
+            SectionLabel(text: "Data")
+            NavigationLink(value: TunnelRoute.trash) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Trash").font(Type_.body).foregroundStyle(Palette.text)
+                        Text("Restore deleted items, or destroy them for good").font(Type_.caption).foregroundStyle(Palette.text3)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.text3)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Divider().overlay(Palette.line)
+            HStack(spacing: Space.m) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Export everything").font(Type_.body).foregroundStyle(Palette.text)
+                    Text("Download every chat and file as one ZIP.").font(Type_.caption).foregroundStyle(Palette.text3)
+                }
+                Spacer(minLength: Space.s)
+                Button {
+                    exporting = true
+                    Task {
+                        if let u = await store.export(nil) { share = ShareTarget(urls: [u]) }
+                        exporting = false
+                    }
+                } label: {
+                    if exporting { ProgressView().tint(Palette.text) } else { Text("Export") }
+                }
+                .buttonStyle(SecondaryButtonStyle(compact: true))
+                .disabled(exporting)
+            }
         }
     }
 
@@ -451,29 +739,6 @@ struct TunnelSettings: View {
                                      "camera": f?.camera ?? true, "voice": f?.voice ?? true]
         feats[key] = v
         Task { await store.saveSettings(["features": feats]) }
-    }
-
-    private var password: some View {
-        Card {
-            SectionLabel(text: "Password")
-            SecureField("", text: $current, prompt: Text("Current password").foregroundColor(Palette.text3))
-                .textContentType(.password).font(Type_.body).foregroundStyle(Palette.text)
-                .padding(.horizontal, Space.l).frame(height: 46)
-                .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
-            SecureField("", text: $newPassword, prompt: Text("New password").foregroundColor(Palette.text3))
-                .textContentType(.newPassword).font(Type_.body).foregroundStyle(Palette.text)
-                .padding(.horizontal, Space.l).frame(height: 46)
-                .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
-            if let m = pwMessage { Text(m.0).font(Type_.caption).foregroundStyle(m.1.color) }
-            Button("Change password") {
-                Task {
-                    if let e = await store.changePassword(current: current, new: newPassword) { pwMessage = (e, .bad) }
-                    else { pwMessage = ("Password changed. Other devices stay signed in.", .ok); current = ""; newPassword = "" }
-                }
-            }
-            .buttonStyle(SecondaryButtonStyle())
-            .disabled(current.isEmpty || newPassword.count < 4)
-        }
     }
 }
 
@@ -503,8 +768,9 @@ struct TrashView: View {
                         Card {
                             SectionLabel(text: "Chats")
                             ForEach(trash.chats) { c in
-                                trashRow(title: c.title, sub: "Chat with \(c.item_count) items · deleted \(TTime.short(c.deleted_at))",
-                                         thumb: nil,
+                                trashRow(title: c.title,
+                                         sub: "Chat with \(c.item_count) item\(c.item_count == 1 ? "" : "s") · deleted \(TTime.stamp(c.deleted_at))",
+                                         thumb: nil, symbol: "bubble.left.and.bubble.right",
                                          restore: { Task { if await store.restoreChatQuiet(c.id) { await reload() } } },
                                          destroy: { forever = .chat(c) })
                             }
@@ -516,8 +782,8 @@ struct TrashView: View {
                             ForEach(trash.items) { it in
                                 trashRow(title: it.title.replacingOccurrences(of: "\n", with: " "),
                                          sub: [it.chat_title, it.size > 0 ? Bytes.text(it.size) : nil,
-                                               it.deleted_at.map { "deleted " + TTime.short($0) }].compactMap { $0 }.joined(separator: " · "),
-                                         thumb: it,
+                                               it.deleted_at.map { "deleted " + TTime.stamp($0) }].compactMap { $0 }.joined(separator: " · "),
+                                         thumb: it, symbol: SearchRow.symbol(it.kind),
                                          restore: { Task { if await store.restoreItem(it.id) { store.toaster.show("Restored", tone: .ok); await reload() } } },
                                          destroy: { forever = .item(it) })
                             }
@@ -533,12 +799,13 @@ struct TrashView: View {
         .toolbar {
             if !isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Empty", role: .destructive) { confirmEmpty = true }.tint(Palette.bad)
+                    Button("Empty Trash", role: .destructive) { confirmEmpty = true }.tint(Palette.bad)
                 }
             }
         }
         .task { await reload() }
         .refreshable { await reload() }
+        .onChange(of: store.trashTick) { _, _ in Task { await reload() } }
         .alert(foreverTitle, isPresented: Binding(get: { forever != nil }, set: { if !$0 { forever = nil } })) {
             Button("Cancel", role: .cancel) {}
             Button("Delete forever", role: .destructive) {
@@ -566,7 +833,7 @@ struct TrashView: View {
     }
     private var foreverBody: String {
         let base = "The content and its encryption key are erased. It can't be undone or recovered."
-        if case .chat(let c) = forever { return "The chat and its \(c.item_count) items are destroyed. " + base }
+        if case .chat(let c) = forever { return "The chat and its \(c.item_count) item\(c.item_count == 1 ? "" : "s") are destroyed. " + base }
         return "This destroys it permanently. " + base
     }
 
@@ -576,12 +843,16 @@ struct TrashView: View {
         catch { store.toaster.show(error.localizedDescription, tone: .bad) }
     }
 
-    private func trashRow(title: String, sub: String, thumb: TItem?, restore: @escaping () -> Void,
+    private func trashRow(title: String, sub: String, thumb: TItem?, symbol: String, restore: @escaping () -> Void,
                           destroy: @escaping () -> Void) -> some View {
         HStack(spacing: Space.m) {
             if let t = thumb, t.hasPreview {
                 MediaThumb(store: store, item: t, square: true).frame(width: 40, height: 40)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
+            } else {
+                Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(Palette.text2)
+                    .frame(width: 40, height: 40)
+                    .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text).lineLimit(1)

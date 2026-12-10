@@ -113,10 +113,12 @@ struct LibraryView: View {
                     if books.isEmpty {
                         Card {
                             Text("No books yet").font(Type_.headline).foregroundStyle(Palette.text)
-                            Text("Find a book and download it; it shows up here a minute or two later.")
+                            Text("Search and download books to build your library. A new book shows up here a minute or two after it downloads.")
                                 .font(Type_.callout).foregroundStyle(Palette.text2)
                         }
                     } else {
+                        Text("\(books.count) \(books.count == 1 ? "book" : "books")")
+                            .font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3)
                         LazyVGrid(columns: cols, alignment: .leading, spacing: Space.xl) {
                             ForEach(books) { b in
                                 NavigationLink(value: b.id) { LibraryCard(store: store, book: b) }
@@ -183,8 +185,12 @@ struct LibraryCard: View {
 
     private func subtitle(_ p: Double?) -> String {
         if let p, p >= 1 { return "Finished" }
-        if let p, p > 0 { return "\(Int((p * 100).rounded()))% read" }
-        if let n = book.pages, n > 0 { return "\(n) pages" }
+        let n = book.pages ?? 0
+        if let p, p > 0 {
+            let pct = "\(Int((p * 100).rounded()))%"
+            return n > 0 ? "\(BooksPages.read(p, of: n, kavita: book.pagesRead))/\(n) pages · \(pct)" : "\(pct) read"
+        }
+        if n > 0 { return "\(n) pages" }
         return " "
     }
 }
@@ -234,6 +240,8 @@ struct BookDetailView: View {
     @State private var extra: BExtra?
     @State private var error: String?
     @State private var fetching: Double?
+    @State private var fetchingVolume: Int?
+    @State private var saving: Double?
     @State private var reader: ReaderLaunch?
     @State private var confirmReset = false
     @State private var shareURL: URL?
@@ -305,12 +313,16 @@ struct BookDetailView: View {
                             Button("Start over") { confirmReset = true }.font(Type_.callout).foregroundStyle(Palette.text2)
                         }
                         ProgressView(value: min(p, 1)).tint(p >= 1 ? Palette.ok : accent)
+                        if let n = d.series.pages, n > 0 {
+                            Text("\(BooksPages.read(p, of: n, kavita: d.series.pagesRead)) / \(n) pages")
+                                .font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3)
+                        }
                     }
                     if book.kind == .other {
                         Banner(tone: .info, text: "SakuBooks can't show \(book.formatName) files. Save it to Files to open it in another app.")
                     }
                     Button { Task { await open(book) } } label: {
-                        if let f = fetching {
+                        if let f = fetching, fetchingVolume == book.volumeId {
                             HStack(spacing: Space.s) {
                                 ProgressView().tint(Palette.bg)
                                 Text(f > 0 ? "Downloading \(Int(f * 100))%" : "Getting the book…")
@@ -320,7 +332,22 @@ struct BookDetailView: View {
                         }
                     }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(fetching != nil)
+                    .disabled(fetching != nil || saving != nil)
+                    if book.kind != .other, store.localCopy(book) == nil {
+                        // The PWA's "Download" button: the book file itself, to keep or open elsewhere.
+                        Button { Task { await saveCopy(book) } } label: {
+                            if let f = saving {
+                                HStack(spacing: Space.s) {
+                                    ProgressView().tint(Palette.text3)
+                                    Text(f > 0 ? "Downloading \(Int(f * 100))%" : "Getting the file…")
+                                }
+                            } else {
+                                Label("Download", systemImage: "arrow.down.to.line")
+                            }
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(fetching != nil || saving != nil)
+                    }
                     if store.localCopy(book) != nil {
                         HStack(spacing: Space.m) {
                             Label("Saved on this phone", systemImage: "checkmark.circle").font(Type_.caption).foregroundStyle(Palette.text3)
@@ -332,7 +359,7 @@ struct BookDetailView: View {
                 }
                 .confirmationDialog("Start this book over?", isPresented: $confirmReset, titleVisibility: .visible) {
                     Button("Start over", role: .destructive) { Task { _ = await store.resetPosition(book) } }
-                } message: { Text("Your saved place is cleared here and in Kavita.") }
+                } message: { Text("This resets all reading progress for \u{201C}\(book.title)\u{201D} back to the beginning, here and in Kavita. This can't be undone.") }
             } else {
                 Banner(tone: .warn, text: "Kavita hasn't finished adding this book's file yet. Try again in a minute.")
             }
@@ -351,8 +378,51 @@ struct BookDetailView: View {
                     FlowPills(items: Self.unique(topics, limit: 12))
                 }
             }
+            if !d.volumes.isEmpty { files(d) }
         }
         .padding(Space.l)
+    }
+
+    /// Every file of the book, each with its own Read, as the PWA's "Files" list.
+    @ViewBuilder private func files(_ d: BDetail) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            SectionLabel(text: "Files")
+            ForEach(d.volumes, id: \.id) { v in
+                let f = d.file(in: v)
+                HStack(spacing: Space.m) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(v.label).font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text).lineLimit(2)
+                        Text(fileMeta(v, f)).font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let f {
+                        Button { Task { await open(f) } } label: {
+                            if fetchingVolume == v.id, let p = fetching {
+                                Text(p > 0 ? "\(Int(p * 100))%" : "…").monospacedDigit()
+                            } else {
+                                Text(f.kind == .other ? "Save" : "Read")
+                            }
+                        }
+                        .buttonStyle(SecondaryButtonStyle(compact: true))
+                        .disabled(fetching != nil || saving != nil)
+                    }
+                }
+                .padding(Space.m)
+                .background(Palette.surface1, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+            }
+        }
+    }
+
+    private func fileMeta(_ v: BVolume, _ f: BookFile?) -> String {
+        var parts: [String] = ["\(v.pages ?? f?.pages ?? 0) pages"]
+        if let f {
+            parts.append(f.formatName)
+            if f.bytes > 0 { parts.append(BFmt.size(f.bytes)) }
+            if store.localCopy(f) != nil { parts.append("On this phone") }
+        } else {
+            parts.append("Not ready yet")
+        }
+        return parts.joined(separator: " · ")
     }
 
     static func unique(_ xs: [String], limit: Int) -> [String] {
@@ -376,9 +446,10 @@ struct BookDetailView: View {
     }
 
     private func open(_ b: BookFile) async {
-        guard fetching == nil else { return }
+        guard fetching == nil, saving == nil else { return }
         fetching = 0
-        defer { fetching = nil }
+        fetchingVolume = b.volumeId
+        defer { fetching = nil; fetchingVolume = nil }
         do {
             async let pos = store.position(b)
             let url = try await store.fetch(b) { f in fetching = f }
@@ -388,6 +459,28 @@ struct BookDetailView: View {
         } catch {
             store.report(error)
         }
+    }
+
+    /// Fetches the file (kept on the phone, so reading later is instant) and offers it to Files or another app.
+    private func saveCopy(_ b: BookFile) async {
+        guard fetching == nil, saving == nil else { return }
+        saving = 0
+        defer { saving = nil }
+        do {
+            let url = try await store.fetch(b) { f in saving = f }
+            shareURL = url
+        } catch {
+            store.report(error)
+        }
+    }
+}
+
+/// Pages read for a progress bar label: Kavita's own count when it has one, else from the saved progression.
+enum BooksPages {
+    static func read(_ p: Double, of n: Int, kavita: Int?) -> Int {
+        let fromProgress = Int((min(max(p, 0), 1) * Double(n)).rounded())
+        guard let k = kavita, k > 0 else { return fromProgress }
+        return abs(Double(k) / Double(n) - p) < 0.02 ? min(k, n) : fromProgress
     }
 }
 
@@ -414,6 +507,9 @@ struct FindView: View {
     @State private var outcome: BooksStore.SearchOutcome?
     @State private var error: String?
     @State private var picked: BFound?
+    @State private var debounce: Task<Void, Never>?
+    @State private var queued: String?
+    @State private var lastRun = ""
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -439,7 +535,7 @@ struct FindView: View {
                 }
                 switch outcome {
                 case .found(let rows):
-                    Text("\(rows.count) result\(rows.count == 1 ? "" : "s")").font(Type_.caption).foregroundStyle(Palette.text3)
+                    Text("\(rows.count) book\(rows.count == 1 ? "" : "s") found").font(Type_.caption).foregroundStyle(Palette.text3)
                     VStack(spacing: 0) {
                         ForEach(rows) { r in
                             Button { picked = r } label: { FoundRow(store: store, found: r) }.buttonStyle(RowPressStyle())
@@ -466,6 +562,17 @@ struct FindView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
         .sheet(item: $picked) { b in ReleasesSheet(store: store, found: b, showDownloads: showDownloads) }
+        .onChange(of: query) { _, v in
+            // As in the PWA: searches by itself once 3+ characters sit still for 0.6 s.
+            debounce?.cancel()
+            let q = v.trimmingCharacters(in: .whitespaces)
+            guard q.count >= 3 else { return }
+            debounce = Task {
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard !Task.isCancelled else { return }
+                run(q, typed: true)
+            }
+        }
         .task {
             guard Demo.isOn, outcome == nil, Demo.screen == "books.find" || Demo.screen == "books.releases" else { return }
             query = "Lantern"; go()
@@ -473,10 +580,17 @@ struct FindView: View {
     }
 
     private func go() {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard q.count >= 2, !busy else { return }
+        debounce?.cancel()
         focused = false
-        busy = true; error = nil
+        run(query.trimmingCharacters(in: .whitespaces), typed: false)
+    }
+
+    /// One search at a time (Shelfmark has a single worker); a newer query waits and runs when the current one ends.
+    private func run(_ q: String, typed: Bool) {
+        guard q.count >= 2 else { return }
+        if typed, q == lastRun, outcome != nil || busy { return }
+        if busy { if q != lastRun { queued = q }; return }
+        busy = true; error = nil; lastRun = q
         Task {
             do {
                 let o = try await store.search(q)
@@ -487,6 +601,10 @@ struct FindView: View {
                 self.error = error.localizedDescription
             }
             busy = false
+            if let next = queued {
+                queued = nil
+                if next != q { run(next, typed: true) }
+            }
         }
     }
 }
@@ -502,6 +620,10 @@ struct FoundRow: View {
                 let who = (found.authors ?? []).prefix(2).joined(separator: ", ")
                 let line = [who.isEmpty ? nil : who, found.publish_year.map(String.init)].compactMap { $0 }.joined(separator: " · ")
                 if !line.isEmpty { Text(line).font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1) }
+                let genres = Array((found.genres ?? []).filter { !$0.isEmpty }.prefix(2))
+                if !genres.isEmpty {
+                    HStack(spacing: 6) { ForEach(genres, id: \.self) { Pill(text: $0) } }.padding(.top, 2)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.text3)
@@ -573,7 +695,7 @@ struct ReleasesSheet: View {
             Pill(text: fmt, tone: tone).frame(width: 56, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 Text(r.title ?? found.title).font(Type_.callout).foregroundStyle(Palette.text).lineLimit(2)
-                let meta = [r.size, r.language?.uppercased(), r.indexer].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                let meta = [r.size, r.language?.uppercased(), r.origin].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 if !meta.isEmpty { Text(meta).font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

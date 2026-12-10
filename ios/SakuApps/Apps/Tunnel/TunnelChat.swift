@@ -67,6 +67,7 @@ struct ChatView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var pinnedOpen = false
+    @State private var pinnedPick: Int?
     @State private var working = false
 
     private var chat: TChat? { store.chats?.first(where: { $0.id == chatId }) }
@@ -111,6 +112,11 @@ struct ChatView: View {
             }
             .onChange(of: items == nil) { _, _ in jump(proxy) }
             .onAppear { jump(proxy) }
+            .onChange(of: pinnedPick) { _, id in
+                guard let id else { return }
+                pinnedPick = nil
+                jump(proxy, to: id)
+            }
         }
         .navigationTitle(chat?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
@@ -123,6 +129,13 @@ struct ChatView: View {
             if Demo.isOn, Demo.screen == "tunnel.select" { selecting = true; selected = Set(items?.prefix(2).map(\.id) ?? []) }
         }
         .onDisappear { if store.openChat == chatId { store.openChat = nil } }
+        .onChange(of: store.goneChat) { _, gone in
+            if gone == chatId { store.goneChat = nil; dismiss() }
+        }
+        .onDrop(of: [UTType.item], isTargeted: nil) { providers in
+            receiveDrop(providers)
+            return true
+        }
         .sheet(item: $share) { ShareSheet(urls: $0.urls).ignoresSafeArea() }
         .fullScreenCover(item: $viewer) { TunnelViewer(store: store, items: $0.items, start: $0.start) }
         .quickLookPreview($quickLook)
@@ -137,7 +150,9 @@ struct ChatView: View {
                 Task { await store.bulk(ids, "tag", extra: ["tags": tags], note: "Tagged"); endSelect() }
             }
         }
-        .sheet(isPresented: $pinnedOpen) { PinnedSheet(store: store, chatId: chatId) }
+        .sheet(isPresented: $pinnedOpen) {
+            PinnedSheet(store: store, chatId: chatId) { it in pinnedOpen = false; pinnedPick = it.id }
+        }
         .alert("Delete forever?", isPresented: Binding(get: { confirmForever != nil }, set: { if !$0 { confirmForever = nil } })) {
             Button("Cancel", role: .cancel) {}
             Button("Delete forever", role: .destructive) {
@@ -169,11 +184,12 @@ struct ChatView: View {
         case .single(let it):
             messageLine(it) {
                 MessageBubble(store: store, item: it, mine: it.device_id != nil && it.device_id == store.me,
-                              open: { open(it) })
+                              open: { open(it) }, editTags: { tagging = it })
             }
         case .album(let a):
             messageLine(a[0], album: a) {
-                AlbumBubble(store: store, items: a, mine: a[0].device_id != nil && a[0].device_id == store.me) { i in
+                AlbumBubble(store: store, items: a, mine: a[0].device_id != nil && a[0].device_id == store.me,
+                            saveAll: { save(a) }) { i in
                     if selecting { toggle(a[i].id) } else { open(a[i], in: a) }
                 }
             }
@@ -211,18 +227,16 @@ struct ChatView: View {
             if (album ?? [it]).contains(where: \.pinned) { Image(systemName: "pin.fill").font(.system(size: 9)) }
             if it.meta?.exif_stripped == true { Text("Cleaned") }
             if it.meta?.duplicate_of != nil { Text("Duplicate") }
-            if let album {
-                Text("\(album.count) \(Self.albumNoun(album)) · \(Bytes.text(album.reduce(0) { $0 + $1.size }))")
-            }
         }
         .font(Type_.caption).foregroundStyle(Palette.text3)
         .padding(.horizontal, 4)
     }
 
+    /// As the website: any non-photo/video in the set makes it "files".
     static func albumNoun(_ a: [TItem]) -> String {
+        if a.contains(where: { !$0.isMedia }) { return "files" }
         if a.allSatisfy({ $0.kind == .image }) { return "photos" }
         if a.allSatisfy({ $0.kind == .video }) { return "videos" }
-        if a.allSatisfy({ !$0.isMedia }) { return "files" }
         return "items"
     }
 
@@ -252,7 +266,10 @@ struct ChatView: View {
                 if group.count == 1 { await store.setPinned(it, !allPinned) }
                 else { await store.bulk(ids, "pin", extra: ["pinned": !allPinned]) }
             }
-        } label: { Label(allPinned ? "Unpin" : "Pin", systemImage: allPinned ? "pin.slash" : "pin") }
+        } label: {
+            Label(group.count == 1 ? (allPinned ? "Unpin" : "Pin") : (allPinned ? "Unpin all" : "Pin all"),
+                  systemImage: allPinned ? "pin.slash" : "pin")
+        }
         if group.count == 1 {
             Button { tagging = it } label: { Label("Tags", systemImage: "number") }
         }
@@ -290,12 +307,32 @@ struct ChatView: View {
         }
     }
 
-    private func jump(_ proxy: ScrollViewProxy) {
-        guard let focus, let items, let it = items.first(where: { $0.id == focus }) else { return }
+    /// Files dragged onto the thread are staged in the composer, so a caption can be added before sending.
+    private func receiveDrop(_ providers: [NSItemProvider]) {
+        Task {
+            var urls: [URL] = []
+            for p in providers {
+                if let u = await PickedFile.fromProvider(p) { urls.append(u) }
+            }
+            if !urls.isEmpty { store.incoming[chatId, default: []] += urls }
+        }
+    }
+
+    private func exportChat() {
+        guard let chat else { return }
+        working = true
+        Task {
+            if let u = await store.export(chat) { share = ShareTarget(urls: [u]) }
+            working = false
+        }
+    }
+
+    private func jump(_ proxy: ScrollViewProxy, to target: Int? = nil) {
+        guard let fid = target ?? self.focus, let items, let it = items.first(where: { $0.id == fid }) else { return }
         let rowId = ThreadRow.build(items).first(where: { $0.items.contains(where: { $0.id == it.id }) })?.id
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            withAnimation(Motion.standard) { proxy.scrollTo(rowId ?? "i\(focus)", anchor: .center) }
-            flash = focus
+            withAnimation(Motion.standard) { proxy.scrollTo(rowId ?? "i\(fid)", anchor: .center) }
+            flash = fid
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { flash = nil }
         }
     }
@@ -381,6 +418,7 @@ struct ChatView: View {
                     }
                     Button { pinnedOpen = true } label: { Label("Pinned items", systemImage: "pin.circle") }
                     Button { selecting = true } label: { Label("Select items", systemImage: "checkmark.circle") }
+                    Button { exportChat() } label: { Label("Export chat as ZIP", systemImage: "archivebox") }
                     if !chat.is_inbox {
                         Divider()
                         Button(role: .destructive) {
@@ -401,6 +439,7 @@ struct MessageBubble: View {
     let item: TItem
     let mine: Bool
     let open: () -> Void
+    var editTags: (() -> Void)? = nil
     @Environment(\.appAccent) private var accent
 
     var body: some View {
@@ -421,9 +460,15 @@ struct MessageBubble: View {
                 caption
             }
             if let tags = item.tags, !tags.isEmpty {
-                Text(tags.map { "#\($0)" }.joined(separator: " "))
-                    .font(Type_.caption).foregroundStyle(Palette.text2)
-                    .padding(.horizontal, 14).padding(.bottom, 10)
+                // Tapping a tag edits the tags, as on the website.
+                Button { editTags?() } label: {
+                    Text(tags.map { "#\($0)" }.joined(separator: " "))
+                        .font(Type_.caption).foregroundStyle(Palette.text2)
+                        .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14).padding(.bottom, 10)
+                .accessibilityHint("Edit tags")
             }
         }
         .background(mine ? accent.opacity(0.16) : Palette.surface2,
@@ -441,11 +486,67 @@ struct MessageBubble: View {
 struct MarkdownText: View {
     let text: String
     var body: some View {
-        Text(Self.attributed(text))
+        let parts = Self.split(text)
+        if parts.count == 1, !parts[0].code {
+            prose(parts[0].text)
+        } else {
+            VStack(alignment: .leading, spacing: Space.s) {
+                ForEach(parts.indices, id: \.self) { i in
+                    if parts[i].code { code(parts[i].text) } else { prose(parts[i].text) }
+                }
+            }
+        }
+    }
+
+    private func prose(_ s: String) -> some View {
+        Text(Self.attributed(s))
             .font(Type_.body).foregroundStyle(Palette.text)
             .tint(Palette.info)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A fenced code block (```lang ... ```), as the website renders it: monospaced, on its own surface,
+    /// scrolling sideways instead of wrapping.
+    private func code(_ s: String) -> some View {
+        ScrollView(.horizontal) {
+            Text(s)
+                .font(.system(size: 13, design: .monospaced)).foregroundStyle(Palette.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: true)
+                .padding(Space.m)
+        }
+        .scrollIndicators(.hidden)
+        .background(Palette.bg.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.s, style: .continuous))
+    }
+
+    struct Part { let text: String; let code: Bool }
+
+    /// Splits on ``` fences; the language word after an opening fence is dropped. An unclosed fence runs to the end.
+    static func split(_ s: String) -> [Part] {
+        guard s.contains("```") else { return [Part(text: s, code: false)] }
+        var out: [Part] = []
+        var prose: [Substring] = []
+        var code: [Substring] = []
+        var inCode = false
+        for line in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                if inCode {
+                    out.append(Part(text: code.joined(separator: "\n"), code: true)); code = []
+                } else {
+                    let p = prose.joined(separator: "\n").trimmingCharacters(in: .newlines)
+                    if !p.isEmpty { out.append(Part(text: p, code: false)) }
+                    prose = []
+                }
+                inCode.toggle()
+                continue
+            }
+            if inCode { code.append(line) } else { prose.append(line) }
+        }
+        if inCode, !code.isEmpty { out.append(Part(text: code.joined(separator: "\n"), code: true)) }
+        let p = prose.joined(separator: "\n").trimmingCharacters(in: .newlines)
+        if !p.isEmpty { out.append(Part(text: p, code: false)) }
+        return out.isEmpty ? [Part(text: s, code: false)] : out
     }
     static func attributed(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
@@ -455,24 +556,17 @@ struct MarkdownText: View {
 
 struct LinkBubble: View {
     let item: TItem
+    private var raw: String { (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
-        let raw = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let u = item.meta?.unfurl
         VStack(alignment: .leading, spacing: 0) {
-            if let u, u.error == nil, (u.title != nil || u.image != nil) {
-                if let img = u.image, let url = URL(string: img) {
-                    // External image: loaded without cookies (plain AsyncImage).
-                    AsyncImage(url: url) { phase in
-                        if let i = phase.image { i.resizable().scaledToFill() } else { Palette.surface3 }
-                    }
-                    .frame(width: 260, height: 136).clipped()
+            if let u = item.meta?.unfurl, u.error == nil, (u.title != nil || u.image != nil) {
+                // The card opens the link too, like the website's.
+                if let url = URL(string: raw) {
+                    Link(destination: url) { card(u) }.buttonStyle(.plain)
+                } else {
+                    card(u)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    if let site = u.site { Text(site.uppercased()).font(Type_.micro).foregroundStyle(Palette.text3) }
-                    if let t = u.title { Text(t).font(Type_.callout.weight(.semibold)).foregroundStyle(Palette.text).lineLimit(2) }
-                    if let d = u.description { Text(d).font(Type_.caption).foregroundStyle(Palette.text2).lineLimit(3) }
-                }
-                .padding(.horizontal, 14).padding(.top, 10)
             }
             if let url = URL(string: raw) {
                 Link(destination: url) {
@@ -485,6 +579,26 @@ struct LinkBubble: View {
             }
         }
         .frame(maxWidth: 260, alignment: .leading)
+    }
+
+    private func card(_ u: Unfurl) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let img = u.image, let url = URL(string: img) {
+                // External image: loaded without cookies (plain AsyncImage).
+                AsyncImage(url: url) { phase in
+                    if let i = phase.image { i.resizable().scaledToFill() } else { Palette.surface3 }
+                }
+                .frame(width: 260, height: 136).clipped()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(u.title ?? raw).font(Type_.callout.weight(.semibold)).foregroundStyle(Palette.text).lineLimit(2)
+                if let d = u.description { Text(d).font(Type_.caption).foregroundStyle(Palette.text2).lineLimit(3) }
+                if let site = u.site { Text(site).font(Type_.caption).foregroundStyle(Palette.text3) }
+            }
+            .padding(.horizontal, 14).padding(.top, 10)
+        }
+        .frame(maxWidth: 260, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
@@ -566,6 +680,7 @@ struct AlbumBubble: View {
     @ObservedObject var store: TunnelStore
     let items: [TItem]
     let mine: Bool
+    var saveAll: (() -> Void)? = nil
     let tap: (Int) -> Void
     @Environment(\.appAccent) private var accent
 
@@ -574,6 +689,24 @@ struct AlbumBubble: View {
         let files = items.enumerated().filter { !$0.element.isMedia }
         let cols = media.count == 1 ? 1 : (media.count == 2 || media.count == 4 ? 2 : 3)
         VStack(alignment: .leading, spacing: 0) {
+            // The website's album head: count, total size, and one button for the whole set.
+            HStack(spacing: Space.s) {
+                Text("\(items.count) \(ChatView.albumNoun(items))").font(Type_.callout.weight(.semibold))
+                    .foregroundStyle(Palette.text)
+                Text(Bytes.text(items.reduce(0) { $0 + $1.size })).font(Type_.caption.monospacedDigit())
+                    .foregroundStyle(Palette.text3)
+                Spacer(minLength: Space.s)
+                if let saveAll, items.contains(where: { $0.sha256 != nil }) {
+                    Button(action: saveAll) {
+                        Label(files.isEmpty ? "Save all to Photos" : "Save all", systemImage: "square.and.arrow.down")
+                            .font(Type_.caption.weight(.semibold)).foregroundStyle(Palette.text)
+                            .padding(.horizontal, 10).frame(height: 30)
+                            .background(Palette.surface3, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
             if !media.isEmpty {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: cols), spacing: 2) {
                     ForEach(media, id: \.element.id) { pair in
@@ -590,7 +723,7 @@ struct AlbumBubble: View {
                 MarkdownText(text: cap).padding(.horizontal, 14).padding(.vertical, 10)
             }
         }
-        .frame(maxWidth: 264, alignment: .leading)
+        .frame(width: 264, alignment: .leading)
         .background(mine ? accent.opacity(0.16) : Palette.surface2)
         .clipShape(RoundedRectangle(cornerRadius: Radius.l, style: .continuous))
     }
@@ -632,6 +765,13 @@ final class AudioPlayback: ObservableObject {
         playing.toggle()
     }
 
+    func seek(to fraction: Double) {
+        guard let player, length > 0 else { return }
+        let t = max(0, min(1, fraction)) * length
+        position = t
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
     func stop() {
         player?.pause(); playing = false
         if let observer { player?.removeTimeObserver(observer) }
@@ -659,8 +799,15 @@ struct AudioBubble: View {
             .accessibilityLabel(audio.playing ? "Pause" : "Play")
             VStack(alignment: .leading, spacing: 6) {
                 Text(item.filename ?? "Voice note").font(Type_.callout.weight(.medium)).foregroundStyle(Palette.text).lineLimit(1)
-                ProgressView(value: audio.length > 0 ? min(audio.position / audio.length, 1) : 0)
-                    .tint(accent)
+                if audio.length > 0 {
+                    // Drag to seek, like the website's audio controls.
+                    Slider(value: Binding(get: { min(audio.position / audio.length, 1) },
+                                          set: { audio.seek(to: $0) }))
+                        .tint(accent)
+                        .controlSize(.mini)
+                } else {
+                    ProgressView(value: 0).tint(accent)
+                }
                 Text(audio.length > 0 ? "\(TTime.duration(audio.position)) / \(TTime.duration(audio.length))" : Bytes.text(item.size))
                     .font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3)
             }
@@ -802,6 +949,7 @@ struct FlowLayout: Layout {
 struct PinnedSheet: View {
     @ObservedObject var store: TunnelStore
     let chatId: Int
+    var pick: ((TItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var results: [TItem]?
 
@@ -811,7 +959,10 @@ struct PinnedSheet: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if let results {
                         if results.isEmpty { EmptyNote(text: "Nothing pinned in this chat.").padding(Space.xl) }
-                        ForEach(results) { SearchRow(store: store, item: $0) }
+                        ForEach(results) { it in
+                            Button { pick?(it) } label: { SearchRow(store: store, item: it) }
+                                .buttonStyle(RowPressStyle())
+                        }
                     } else { LoadingBlock().padding(Space.xl) }
                 }
             }

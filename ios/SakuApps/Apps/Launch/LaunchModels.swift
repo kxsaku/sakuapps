@@ -9,11 +9,16 @@ struct ClaudeAuth: Codable, Equatable {
     let message: String?
     let days_left: Double?
     var canDispatch: Bool { dispatchable ?? (state == "ok" || state == "expiring") }
+    /// The website hides the warning when all is well, and when the credential file can't be read
+    /// (that state never blocks dispatch).
+    var shouldWarn: Bool { state != "ok" && state != "unreadable" }
 }
 
 struct LaunchStatus: Codable, Equatable {
     let unlocked: Bool
     let has_pin: Bool?
+    let has_passkeys: Bool?
+    let needs_enrollment: Bool?
     let default_model: String
     let default_cwd: String
     let models: [String]
@@ -52,7 +57,15 @@ struct TmuxSession: Codable, Identifiable, Equatable {
     let attached: Bool
     let windows: Int
     let is_claude: Bool
+    let commands: [String]?
     var id: String { socket + "/" + name }
+    /// "Claude, up 25m" like the website (first pane command for a plain shell).
+    var kind: String {
+        if is_claude { return "Claude" }
+        if let c = commands?.first, !c.isEmpty { return c }
+        return "shell"
+    }
+    func meta(now: Date) -> String { kind + ", up " + Uptime.text(created_at, now: now) }
     var created: Date? { created_at.map { Date(timeIntervalSince1970: $0 / 1000) } }
 }
 struct SessionList: Codable { let sessions: [TmuxSession] }
@@ -86,6 +99,40 @@ struct AuditRow: Codable, Identifiable, Equatable {
     var id: String { "\(ts)\(action)" }
 }
 struct AuditList: Codable { let audit: [AuditRow] }
+
+struct Passkey: Codable, Identifiable, Equatable {
+    let id: Int
+    let label: String
+    let created_at: Double
+    let last_used_at: Double?
+}
+struct PasskeyList: Codable { let passkeys: [Passkey] }
+
+/// Port of the website's uptime(): "2d 3h", "4h 12m", "25m", "under a minute".
+enum Uptime {
+    static func text(_ ms: Double?, now: Date) -> String {
+        guard let ms else { return "" }
+        var s = max(0, Int(now.timeIntervalSince1970 - ms / 1000))
+        let d = s / 86400; s -= d * 86400
+        let h = s / 3600; s -= h * 3600
+        let m = s / 60
+        if d > 0 { return "\(d)d \(h)h" }
+        if h > 0 { return "\(h)h \(m)m" }
+        if m > 0 { return "\(m)m" }
+        return "under a minute"
+    }
+}
+
+/// Port of the website's fmtTime(): a time today, else "Dec 9 3:05 PM".
+enum WhenText {
+    static func text(_ ms: Double?, now: Date = Demo.isOn ? Demo.fixedNow : Date()) -> String {
+        guard let ms, ms > 0 else { return "—" }
+        let d = Date(timeIntervalSince1970: ms / 1000)
+        let t = DateFormatter(); t.locale = Locale(identifier: "en_US")
+        t.dateFormat = Calendar.current.isDate(d, inSameDayAs: now) ? "h:mm a" : "MMM d h:mm a"
+        return t.string(from: d)
+    }
+}
 
 enum Ago {
     static func text(_ d: Date?, now: Date = Demo.isOn ? Demo.fixedNow : Date()) -> String {
