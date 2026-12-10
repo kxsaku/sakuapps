@@ -842,9 +842,9 @@ struct UndoSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                if let rows {
-                    if rows.isEmpty { Text("Nothing merged yet.").foregroundStyle(Palette.text3) }
-                    ForEach(rows) { r in
+                if let list = rows {
+                    if list.isEmpty { Text("Nothing merged yet.").foregroundStyle(Palette.text3) }
+                    ForEach(list) { r in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(r.shortPath).font(Type_.callout).foregroundStyle(Palette.text).lineLimit(2)

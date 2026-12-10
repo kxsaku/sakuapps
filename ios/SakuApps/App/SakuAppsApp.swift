@@ -8,6 +8,8 @@ struct SakuAppsApp: App {
         LaunchDemo.install()
         TunnelDemo.install()
         MusicDemo.install()
+        // Images loaded with AsyncImage go through URLSession.shared; serve those from the demo too.
+        if Demo.isOn { URLProtocol.registerClass(DemoURLProtocol.self) }
         let nav = UINavigationBarAppearance()
         nav.configureWithOpaqueBackground()
         nav.backgroundColor = UIColor(Palette.bg)
