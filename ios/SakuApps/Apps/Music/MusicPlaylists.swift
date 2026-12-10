@@ -437,6 +437,9 @@ struct ImportSheet: View {
             withAnimation(Motion.standard) { preview = p; name = p.name ?? "" }
             if (p.toDownload ?? 0) == 0, mode == "new" { mode = "all" }
             if store.playlists.isEmpty { await store.loadPlaylists() }
+        } catch is CancellationError {
+            // The sheet went away mid-request; nothing to tell anyone.
+        } catch let e as URLError where e.code == .cancelled {
         } catch {
             store.toaster.show(error.localizedDescription.isEmpty ? "Could not read that playlist" : error.localizedDescription, tone: .bad)
         }

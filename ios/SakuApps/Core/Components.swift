@@ -176,6 +176,8 @@ final class Toaster: ObservableObject {
 
     func show(_ text: String, tone: Tone = .neutral, seconds: Double = 4,
               action: String? = nil, perform: (() -> Void)? = nil) {
+        // A request cancelled because its screen went away is not an error worth telling anyone about.
+        if tone == .bad, text.contains("CancellationError") || text == "cancelled" { return }
         task?.cancel()
         withAnimation(Motion.standard) {
             current = Item(text: text, tone: tone, actionTitle: action, action: perform)
