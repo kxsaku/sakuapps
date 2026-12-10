@@ -6,3 +6,9 @@
 - Notification taps open the exact SakuTunnel chat or SakuLearn assignment.
 - Repository history cleaned of personal names (code unchanged).
 - Motion videos recorded in CI for frame-by-frame review.
+
+## Dec 10 2026 (evening)
+- Apps open instantly: saved last screens, apps stay alive between switches, all apps preload at launch.
+- New home motion: tiles glide between List/Cards/Icons/Deck, better Deck, unlock glides into home, apps zoom from their tile.
+- Native SakuLaunch Home Screen and Lock Screen widget.
+- SakuLearn CAPTCHA screen works with the new login protection.
