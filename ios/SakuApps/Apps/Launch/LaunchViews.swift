@@ -143,7 +143,7 @@ struct LaunchHome: View {
         } message: { Text("The Claude session and anything running in it stop immediately.") }
         .onAppear {
             if Demo.screen == "launch.new" { newOpen = true }
-            if Demo.screen == "launch.settings" { settingsOpen = true }
+            if Demo.screen == "launch.settings" || Demo.screen == "launch.notify" { settingsOpen = true }
         }
     }
 
@@ -397,6 +397,7 @@ struct LaunchSettings: View {
                         .opacity(savingModel ? 0.6 : 1)
                     } else { Placeholder(height: 120) }
                 }
+                NotifyCard(store: store)
                 Card {
                     SectionLabel(text: "Linked iPhones")
                     if let devices {
@@ -509,6 +510,80 @@ struct ModelGrid: View {
         case "sonnet": return Color(hex: 0x7CB8E8)
         case "haiku": return Color(hex: 0x8ED6A0)
         default: return Palette.text3
+        }
+    }
+}
+
+
+/// Settings > Phone notifications: links the SakuApps inbox and shows the login for the free ntfy app
+/// (which is what puts SakuApps notices on the lock screen).
+struct NotifyCard: View {
+    @ObservedObject var store: LaunchStore
+    @ObservedObject private var inbox = NotifyStore.shared
+    @State private var setup: NotifySetup?
+    @State private var busy = false
+    @State private var reveal = false
+
+    var body: some View {
+        Card {
+            SectionLabel(text: "Phone notifications")
+            if let setup {
+                HStack(spacing: Space.s) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.ok)
+                    Text("The SakuApps inbox is linked.").font(Type_.callout).foregroundStyle(Palette.text)
+                }
+                Text("For lock-screen alerts, install the free ntfy app, tap + , turn on \"Use another server\", and enter:")
+                    .font(Type_.caption).foregroundStyle(Palette.text3).fixedSize(horizontal: false, vertical: true)
+                field("Topic", setup.topic)
+                field("Server", setup.server)
+                field("Username", setup.username)
+                field("Password", reveal ? setup.password : String(repeating: "•", count: 12), copy: setup.password)
+                if !reveal {
+                    Button("Show password") { withAnimation(Motion.quick) { reveal = true } }
+                        .buttonStyle(SecondaryButtonStyle(compact: true))
+                }
+                Text("ntfy asks for the login the first time it connects. Your phone must trust SAKU-CA (it already does for the other Saku apps).")
+                    .font(Type_.caption).foregroundStyle(Palette.text3).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(inbox.isSetUp && !Demo.isOn
+                     ? "The SakuApps inbox is linked. Show the login to set up lock-screen alerts in the ntfy app."
+                     : "One tap links the SakuApps notification inbox and shows the login for the ntfy app.")
+                    .font(Type_.caption).foregroundStyle(Palette.text3).fixedSize(horizontal: false, vertical: true)
+                Button(busy ? "Linking..." : (inbox.isSetUp && !Demo.isOn ? "Show the ntfy login" : "Set up notifications")) {
+                    busy = true
+                    Task {
+                        if let s = await store.notifySetup() {
+                            inbox.configure(server: s.server, token: s.token)
+                            withAnimation(Motion.standard) { setup = s }
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        }
+                        busy = false
+                    }
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(busy)
+            }
+        }
+        .task { if Demo.isOn, Demo.screen == "launch.notify", setup == nil { setup = await store.notifySetup() } }
+    }
+
+    private func field(_ label: String, _ value: String, copy: String? = nil) -> some View {
+        HStack(spacing: Space.s) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label).font(Type_.caption).foregroundStyle(Palette.text3)
+                Text(value).font(.system(.callout, design: .monospaced)).foregroundStyle(Palette.text)
+                    .lineLimit(1).minimumScaleFactor(0.7).textSelection(.enabled)
+            }
+            Spacer()
+            Button {
+                UIPasteboard.general.string = copy ?? value
+                store.toaster.show("\(label) copied", tone: .ok)
+            } label: {
+                Image(systemName: "doc.on.doc").font(.system(size: 14, weight: .semibold)).foregroundStyle(Palette.text2)
+                    .frame(width: 36, height: 36).background(Palette.surface3, in: Circle())
+            }
+            .buttonStyle(PressScale())
+            .accessibilityLabel("Copy \(label)")
         }
     }
 }

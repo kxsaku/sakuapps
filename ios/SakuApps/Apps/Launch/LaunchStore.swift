@@ -182,6 +182,11 @@ final class LaunchStore: ObservableObject {
         } catch { report(error); return false }
     }
 
+    /// The read-only ntfy login for phone notifications (server keeps it; only sent after the device unlock).
+    func notifySetup() async -> NotifySetup? {
+        do { return try await api.get("api/notify/setup", as: NotifySetup.self) } catch { report(error); return nil }
+    }
+
     func devices() async -> [DeviceRow] {
         (try? await api.get("api/device/keys", as: DeviceList.self).devices) ?? []
     }

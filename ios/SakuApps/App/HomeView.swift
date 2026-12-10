@@ -55,6 +55,7 @@ struct HomeView: View {
     @AppStorage("home.order") private var orderRaw = ""
     @State private var appeared = false
     @State private var arranging = false
+    @State private var inbox = false
     @Namespace private var ns
 
     private var layout: HomeLayout { HomeLayout(rawValue: layoutRaw) ?? .list }
@@ -82,6 +83,7 @@ struct HomeView: View {
         .sheet(isPresented: $arranging) {
             HomeSettingsSheet(layoutRaw: $layoutRaw, orderRaw: $orderRaw)
         }
+        .sheet(isPresented: $inbox) { InboxSheet(open: open) }
         .onAppear {
             if Demo.isOn, let s = Demo.screen {
                 switch s {
@@ -89,6 +91,7 @@ struct HomeView: View {
                 case "home.icons": layoutRaw = HomeLayout.icons.rawValue
                 case "home.deck": layoutRaw = HomeLayout.deck.rawValue
                 case "home.arrange": layoutRaw = HomeLayout.cards.rawValue; arranging = true
+                case "home.inbox": layoutRaw = HomeLayout.list.rawValue; inbox = true
                 default: layoutRaw = HomeLayout.list.rawValue
                 }
             }
@@ -103,6 +106,7 @@ struct HomeView: View {
                 Text("SakuApps").font(Type_.display).foregroundStyle(Palette.text)
             }
             Spacer()
+            InboxBell { inbox = true }
             Button { arranging = true } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 16, weight: .semibold))

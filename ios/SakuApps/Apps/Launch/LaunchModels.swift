@@ -97,3 +97,12 @@ enum Ago {
         return "\(s / 86400) d ago"
     }
 }
+
+
+struct NotifySetup: Decodable {
+    let server: String
+    let username: String
+    let password: String
+    let token: String
+    let topic: String
+}

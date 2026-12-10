@@ -1,4 +1,4 @@
-home home.cards home.icons home.deck home.arrange
+home home.cards home.icons home.deck home.arrange home.inbox
 lock
 time
 time.day
@@ -8,6 +8,7 @@ time.codes
 launch
 launch.new
 launch.settings
+launch.notify
 tunnel
 tunnel.chat
 tunnel.select

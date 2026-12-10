@@ -11,6 +11,7 @@ struct SakuAppsApp: App {
         BooksDemo.install()
         ClipsDemo.install()
         LearnDemo.install()
+        NotifyDemo.install()
         // Images loaded with AsyncImage go through URLSession.shared; serve those from the demo too.
         if Demo.isOn { URLProtocol.registerClass(DemoURLProtocol.self) }
         let nav = UINavigationBarAppearance()
