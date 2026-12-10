@@ -5,7 +5,7 @@ import SwiftUI
 ///
 /// Deliberately READ-ONLY toward Canvas. This app never submits, posts, replies, starts a quiz,
 /// uploads, or launches a tool. Anything like that opens the real Canvas page instead, so the only
-/// thing that can ever change on Canvas is what you do there yourself.
+/// thing that can ever change on Canvas is what the user does there themselves.
 /// The only writes are SakuLearn-local: PIN sign-in/out and "Sync now" (Canvas reads into the local DB).
 @MainActor
 final class LearnStore: ObservableObject {
