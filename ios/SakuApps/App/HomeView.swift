@@ -202,6 +202,7 @@ struct HomeView: View {
                         .offset(x: HomeMetrics.margin)
                         .modifier(LateFade(progress: layout == .list ? 1 : 0))
                         .allowsHitTesting(false)
+                        .zIndex(-1000)          // always under the tiles (deck stacking gives them negative z)
 
                     ForEach(Array(apps.enumerated()), id: \.element) { i, app in
                         tile(app, index: i, metrics: m)
@@ -440,8 +441,10 @@ struct HomeMetrics {
     static let deckGap: CGFloat = 12
     static let deckTop: CGFloat = 6
     var deckW: CGFloat { max(220, size.width - 88) }
-    var pitch: CGFloat { deckW + Self.deckGap }
-    var deckH: CGFloat { min(500, max(300, size.height - 64)) }
+    /// Neighbours sit tucked partly behind the front card (about 44 pt shows at each side), and a drag moves
+    /// the deck exactly one pitch per page, so it still tracks the finger 1:1.
+    var pitch: CGFloat { deckW - 22 }
+    var deckH: CGFloat { min(600, max(300, size.height - 96)) }
     var deckIndicatorY: CGFloat { Self.deckTop + deckH + 22 }
 
     var summaryWidths: SummaryWidths {
@@ -558,12 +561,15 @@ private struct HomeTileFace: View {
         let shape = RoundedRectangle(cornerRadius: spec.radius, style: .continuous)
         ZStack(alignment: .topLeading) {
             // Light the front deck card throws on the "floor" below it.
-            Ellipse()
-                .fill(RadialGradient(colors: [app.accent.opacity(0.42), app.accent.opacity(0)],
-                                     center: .center, startRadius: 0, endRadius: spec.frame.width * 0.5))
-                .frame(width: spec.frame.width, height: 90)
-                .offset(y: spec.frame.height - 40)
+            // A circle squashed into a pool: the gradient fades to nothing before any edge, so no hard rim.
+            Circle()
+                .fill(RadialGradient(colors: [app.accent.opacity(0.34), app.accent.opacity(0.10), app.accent.opacity(0)],
+                                     center: .center, startRadius: 0, endRadius: spec.frame.width * 0.45))
+                .frame(width: spec.frame.width * 0.9, height: spec.frame.width * 0.9)
+                .scaleEffect(x: 1, y: 0.16, anchor: .center)
+                .offset(x: spec.frame.width * 0.05, y: spec.frame.height - spec.frame.width * 0.45 + 18)
                 .opacity(spec.deckGlow * spec.focus)
+                .allowsHitTesting(false)
 
             ZStack {
                 Palette.surface1
