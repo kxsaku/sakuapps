@@ -109,3 +109,8 @@ learn.settings.about
 learn.setup
 learn.course.lifecycle
 learn.grades2
+learn.mail.compose
+learn.know.course
+learn.autocomplete
+learn.testout
+learn.dash.forecast
