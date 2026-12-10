@@ -36,7 +36,7 @@ enum LaunchDemo {
             case ("GET", "/api/sessions"): return (200, ["sessions": sessions])
             case ("POST", "/api/settings/model"): return (200, ["ok": true] as [String: Any])
             case ("GET", "/api/notify/setup"):
-                return (200, ["server": "https://ntfy.saku.local:9579", "username": "phone", "password": "demo-pass-0000",
+                return (200, ["server": "https://ntfy.saku.local:9579", "username": "phone", "password": "shown-on-your-phone",
                               "token": "tk_demo", "topic": "saku-apps"] as [String: Any])
             case ("POST", "/api/device/challenge"): return (200, ["challenge": "demo"])
             case ("POST", "/api/device/verify"): return (200, ["ok": true, "ticket": "demo"] as [String: Any])
