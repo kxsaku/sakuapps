@@ -17,3 +17,4 @@
 ## Dec 11 2026
 - New app: SakuSpoof. A full-screen map sets where the iPhone says it is: drop or drag a pin, search, favourites, recents, a time limit with a live countdown, and one tap back to the real location.
 - SakuSpoof Home Screen and Lock Screen widgets, with a Real location button on the medium size.
+- SakuSpoof: the eighth app, plus its home and lock screen widgets.
