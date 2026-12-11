@@ -179,9 +179,12 @@ final class SpoofStore: ObservableObject {
 
     private func apply(_ s: SpoofStatus, at: Date) {
         let wasRunning = status?.running
+        if wasRunning == true, !s.running, !s.unconfirmed, action != .idle || statusFresh {
+            clearedNote = Self.reopenNote                 // ended by the limit, the widget or elsewhere
+        } else if s.running { clearedNote = nil }
         if s != status {
             // Only the meaningful changes move things on screen; seconds counters update in place.
-            if s.running != wasRunning || s.label != status?.label || s.health != status?.health {
+            if s.running != wasRunning || s.label != status?.label || s.health != status?.health || s.clear_ok != status?.clear_ok {
                 withAnimation(Motion.standard) { status = s }
             } else {
                 status = s
@@ -230,8 +233,13 @@ final class SpoofStore: ObservableObject {
         } catch is CancellationError {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            withAnimation(Motion.standard) { setProblem = error.localizedDescription }
             await refreshStatus()
+            // The reply can be lost (app left, network blip) while the server carried on: trust the status.
+            if isActive, let la = status?.lat, let lo = status?.lon, abs(la - d.lat) < 1e-4, abs(lo - d.lon) < 1e-4 {
+                withAnimation(Motion.sheet) { draft = nil }
+            } else {
+                withAnimation(Motion.standard) { setProblem = error.localizedDescription }
+            }
         }
     }
 
@@ -244,16 +252,28 @@ final class SpoofStore: ObservableObject {
         struct Reply: Decodable { let ok: Bool?; let cleared: Bool?; let note: String? }
         do {
             let (data, _) = try await api.raw("POST", "api/clear", json: [String: Any](), timeout: 150)
-            _ = try? api.decodeJSON(data, as: Reply.self)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            withAnimation(Motion.standard) { clearedNote = Self.reopenNote }
-            toaster.show("Real location is back", tone: .ok)
+            let r = try? api.decodeJSON(data, as: Reply.self)
             WidgetLink.clearSpoofClearing()
             await refreshStatus()
+            // "ok" only means the server stopped; "cleared" means the phone confirmed it.
+            if r?.cleared == true {
+                WidgetLink.confirmSpoofEnd(status?.ended)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                withAnimation(Motion.standard) { clearedNote = Self.reopenNote }
+                toaster.show("Real location is back", tone: .ok)
+                if !Demo.isOn { WidgetCenter.shared.reloadTimelines(ofKind: WidgetLink.spoofKind) }
+            } else {
+                clearedNote = nil
+                toaster.show("Stopped, but your iPhone has not confirmed it.", tone: .warn, seconds: 7)
+            }
         } catch is CancellationError {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            toaster.show(error.localizedDescription, tone: .bad, seconds: 8)
+            var message = error.localizedDescription
+            if case APIError.server(502, _) = error {
+                message = "Your iPhone did not answer. Unlock it on Wi-Fi with Tailscale on, then try again. Restarting it always clears the location."
+            }
+            toaster.show(message, tone: .bad, seconds: 8)
             await refreshStatus()
         }
     }
@@ -347,7 +367,7 @@ final class SpoofStore: ObservableObject {
     /// Reloads the widget when what it shows changed (reloads asked from the foreground are free).
     private func nudgeWidget() {
         guard !Demo.isOn, let s = status else { return }
-        let sig = "\(s.running)|\(s.label ?? "")|\(Int(s.deadline ?? 0))|\(s.health ?? "")|\(s.last_label ?? "")"
+        let sig = "\(s.running)|\(s.label ?? "")|\(Int(s.deadline ?? 0))|\(s.health ?? "")|\(s.last_label ?? "")|\(s.clear_ok == false)"
         guard sig != widgetSignature else { return }
         widgetSignature = sig
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetLink.spoofKind)

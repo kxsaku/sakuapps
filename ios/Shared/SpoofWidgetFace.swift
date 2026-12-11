@@ -122,6 +122,7 @@ struct SpoofWidgetFacts {
 
     /// Nil while holding well; otherwise a short word and its colour.
     var healthNote: (short: String, long: String, color: Color)? {
+        if let s = staleNote { return ("Offline", s, SWTheme.warn) }
         switch health {
         case .live: return nil
         case .starting: return ("Starting", "Waiting for the phone", SWTheme.info)
@@ -130,15 +131,28 @@ struct SpoofWidgetFacts {
         }
     }
 
+    /// Stopped, but the phone has not confirmed it, or the status is unknown: never claim "real".
+    var unconfirmed: Bool { !entry.clearing && status?.unconfirmed == true }
+    var unknown: Bool { status == nil && entry.problem != nil }
+    var realTitle: String { entry.clearing ? "Switching to real location" : unconfirmed ? "Not confirmed" : "Real location" }
+    var realDot: Color { entry.clearing ? SWTheme.text3 : unconfirmed || entry.problem != nil ? SWTheme.warn : SWTheme.ok }
+
     /// Under "Real location": what ended last, if anything.
     var lastLine: String? {
         if entry.clearing { return "Switching back now" }
         if reachedLimit { return "Time limit reached: \(place)" }
         guard let s = status, !s.running, let p = s.place else { return nil }
+        if s.unconfirmed { return "May still show \(p)" }
         if let e = s.local(s.ended, fetchedAt: fetched) {
             return "Last: \(p) · \(Self.clock(e))"
         }
         return "Last: \(p)"
+    }
+
+    /// Ended in the last half hour: apps left open may still show the old spot.
+    var justEnded: Bool {
+        guard let s = status, !s.running, let e = s.local(s.ended, fetchedAt: fetched) else { return false }
+        return now.timeIntervalSince(e) < 1800
     }
 
     var staleNote: String? {
@@ -313,14 +327,14 @@ private struct SWSmall: View {
                 SWBar(fraction: f.fractionLeft, height: 4)
                     .padding(.top, 8)
             } else {
-                SWOverline(text: "Location", color: SWTheme.text3, dot: f.entry.clearing ? SWTheme.text3 : SWTheme.ok)
+                SWOverline(text: "Location", color: SWTheme.text3, dot: f.realDot)
                 Spacer(minLength: 4)
-                Text(f.entry.clearing ? "Switching to real location" : "Real location")
+                Text(f.realTitle)
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(SWTheme.text)
                     .lineLimit(2).minimumScaleFactor(0.8)
                     .contentTransition(.opacity)
-                Text(f.entry.clearing ? "Talking to the phone." : "Not simulated.")
+                Text(f.entry.clearing ? "Talking to the phone." : f.unconfirmed ? "Open to try again." : "Not simulated.")
                     .font(.system(size: 12)).foregroundStyle(SWTheme.text2)
                     .padding(.top, 2)
                 Spacer(minLength: 4)
@@ -398,19 +412,21 @@ private struct SWMedium: View {
     private var real: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                SWOverline(text: "Location", color: SWTheme.text3, dot: f.entry.clearing ? SWTheme.text3 : SWTheme.ok)
+                SWOverline(text: "Location", color: SWTheme.text3, dot: f.realDot)
                 Spacer()
                 if let s = f.staleNote {
                     Text(s).font(.system(size: 11, weight: .semibold)).foregroundStyle(SWTheme.warn)
                 }
             }
             Spacer(minLength: 4)
-            Text(f.entry.clearing ? "Switching to real location" : "Real location")
+            Text(f.realTitle)
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(SWTheme.text)
                 .lineLimit(1).minimumScaleFactor(0.75)
                 .contentTransition(.opacity)
             Text(f.entry.clearing ? "Talking to the phone. This takes up to a minute."
+                                  : f.unconfirmed ? "The phone did not answer. Tap to try again."
+                                  : f.justEnded ? "Reopen apps that still show the old spot."
                                   : "Your iPhone reports where it really is.")
                 .font(.system(size: 13)).foregroundStyle(SWTheme.text2)
                 .lineLimit(1).minimumScaleFactor(0.9)
@@ -459,11 +475,11 @@ private struct SWRectangular: View {
             } else {
                 HStack(spacing: 4) {
                     Image(systemName: "location").font(.system(size: 11, weight: .semibold))
-                    Text(f.entry.clearing ? "Switching back" : "Real location")
+                    Text(f.entry.clearing ? "Switching back" : f.realTitle)
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .widgetAccentable()
-                Text(f.lastLine ?? "Not simulated")
+                Text(f.staleNote ?? f.lastLine ?? "Not simulated")
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
                     .privacySensitive()
             }
@@ -490,10 +506,10 @@ private struct SWCircular: View {
                 }
             } else {
                 VStack(spacing: 1) {
-                    Image(systemName: f.entry.problem != nil && f.status == nil ? "location.slash" : "location")
+                    Image(systemName: f.unknown || f.unconfirmed ? "location.slash" : "location")
                         .font(.system(size: 18, weight: .semibold))
                         .widgetAccentable()
-                    Text("REAL").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                    Text(f.unknown ? "NO DATA" : f.unconfirmed ? "CHECK" : "REAL").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -506,7 +522,7 @@ private struct SWInline: View {
         if f.isActive {
             Text("Simulated · \(f.minutesLeft) min left")
         } else {
-            Text("Real location")
+            Text(f.unknown ? "SakuSpoof: no data" : f.realTitle)
         }
     }
 }

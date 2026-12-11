@@ -87,7 +87,7 @@ enum SpoofDemo {
                         "install_running": health == "paused"]
             }
             return ["running": false, "state": "off", "server_time": now, "ended": now - 47 * 60,
-                    "ended_why": "time limit", "clear_ok": true, "last_label": shibuya.title,
+                    "ended_why": "time limit", "clear_ok": screen != "spoof.unconfirmed", "last_label": shibuya.title,
                     "install_running": false]
         }
 

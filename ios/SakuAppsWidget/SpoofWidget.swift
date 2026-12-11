@@ -140,10 +140,16 @@ enum SpoofFeed {
         req.httpBody = Data("{}".utf8)
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
-        guard let (_, resp) = try? await session.data(for: req), let http = resp as? HTTPURLResponse else { return false }
+        guard let (data, resp) = try? await session.data(for: req), let http = resp as? HTTPURLResponse else { return false }
         if http.statusCode == 401 || http.statusCode == 403 { WidgetLink.markSpoofRejected() }
         let ok = (200..<300).contains(http.statusCode)
-        if ok { WidgetLink.clearSpoofClearing() }
+        if ok {
+            // A 200 only says the server stopped; `cleared` says the phone confirmed. The status fetched next shows which.
+            struct Reply: Decodable { let cleared: Bool? }
+            let confirmed = (try? JSONDecoder().decode(Reply.self, from: data))?.cleared == true
+            if confirmed, let s = try? await fetch(origin: link.origin, token: link.token) { WidgetLink.confirmSpoofEnd(s.ended) }
+            WidgetLink.clearSpoofClearing()
+        }
         return ok
     }
 

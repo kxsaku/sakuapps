@@ -15,7 +15,7 @@ struct SpoofInfoSheet: View {
                     Button("Done") { dismiss() }.font(Type_.body.weight(.semibold)).foregroundStyle(Palette.text2)
                 }
                 point("It is system-wide",
-                      "Every app believes it: Maps, weather, photos, Find My and anyone you share your location with. Nothing on your iPhone knows the difference.")
+                      "Every app believes it: Maps, weather, photos, Find My and anyone you share your location with. An app that checks for it can tell the location is simulated.")
                 point("What it needs",
                       "When you start, have your iPhone unlocked, on Wi-Fi, with Tailscale on. Starting takes up to 40 seconds. If the phone later locks or leaves Wi-Fi it may stop holding; SakuSpoof says so and keeps trying.")
                 point("How it ends",
@@ -143,7 +143,10 @@ struct SpoofWidgetGallery: View {
                     medium(.sample(minutesLeft: nil))
                     medium(.sample(minutesLeft: 94, total: 120, place: "Shibuya Crossing", health: "stale"))
                     HStack(alignment: .top, spacing: Space.l) {
+                        small(unconfirmed)
                         small(clearing)
+                    }
+                    HStack(alignment: .top, spacing: Space.l) {
                         small(SpoofWidgetEntry(date: Date(), status: nil, fetchedAt: nil, problem: .notLinked))
                     }
                     SectionLabel(text: "Lock Screen")
@@ -170,6 +173,12 @@ struct SpoofWidgetGallery: View {
         var e = SpoofWidgetEntry.sample()
         e.clearing = true
         return e
+    }
+
+    private var unconfirmed: SpoofWidgetEntry {
+        let t = Date().timeIntervalSince1970
+        return SpoofWidgetEntry(date: Date(), status: SpoofStatus(running: false, server_time: t, ended: t - 240, clear_ok: false,
+                                                                  last_label: "Piazza Navona"), fetchedAt: Date(), problem: nil)
     }
 
     private func small(_ e: SpoofWidgetEntry) -> some View {

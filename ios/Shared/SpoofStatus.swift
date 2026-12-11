@@ -33,6 +33,12 @@ struct SpoofStatus: Codable, Equatable {
         return Date(timeIntervalSince1970: ts - skew)
     }
 
+    /// Stopped, but the phone never confirmed going back (it was locked or unreachable), so it may still report
+    /// the old spot. A clear confirmed later is remembered in WidgetLink.spoofConfirmedEnd.
+    var unconfirmed: Bool {
+        !running && clear_ok == false && (ended == nil || WidgetLink.spoofConfirmedEnd != ended)
+    }
+
     /// The place shown for this reply: the running label, or the last one when stopped.
     var place: String? {
         let p = running ? label : last_label

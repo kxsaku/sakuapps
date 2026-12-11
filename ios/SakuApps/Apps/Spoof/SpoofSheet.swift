@@ -11,7 +11,7 @@ struct SpoofStatusCard: View {
     @Environment(\.appAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum Face: Equatable { case loading, problem, setting, clearing, active, real }
+    private enum Face: Equatable { case loading, problem, setting, clearing, active, unconfirmed, real }
     private var face: Face {
         switch store.action {
         case .setting: return .setting
@@ -20,6 +20,7 @@ struct SpoofStatusCard: View {
         }
         if store.isActive { return .active }
         if store.status == nil { return store.statusError != nil ? .problem : .loading }
+        if store.status?.unconfirmed == true { return .unconfirmed }
         return .real
     }
 
@@ -48,7 +49,7 @@ struct SpoofStatusCard: View {
 
     private func compactRow(_ f: Face) -> some View {
         HStack(spacing: Space.s) {
-            Circle().fill(f == .active || f == .setting ? accent : f == .real ? Palette.ok : Palette.text3).frame(width: 8, height: 8)
+            Circle().fill(f == .active || f == .setting ? accent : f == .real ? Palette.ok : f == .unconfirmed ? Palette.warn : Palette.text3).frame(width: 8, height: 8)
             Text(compactText(f)).font(Type_.callout.weight(.semibold)).foregroundStyle(Palette.text).lineLimit(1)
             Spacer(minLength: Space.s)
             if f == .active, let d = store.deadline {
@@ -66,6 +67,7 @@ struct SpoofStatusCard: View {
         case .setting: return "Setting location"
         case .clearing: return "Returning to real location"
         case .real: return "Real location"
+        case .unconfirmed: return "Real location not confirmed"
         case .problem: return "Can't reach SakuSpoof"
         case .loading: return "Checking"
         }
@@ -79,6 +81,7 @@ struct SpoofStatusCard: View {
         case .setting: setting.transition(.opacity)
         case .clearing: clearing.transition(.opacity)
         case .real: real.transition(.opacity)
+        case .unconfirmed: unconfirmed.transition(.opacity)
         case .problem: problem.transition(.opacity)
         case .loading:
             HStack(spacing: Space.s) {
@@ -106,6 +109,7 @@ struct SpoofStatusCard: View {
                 Spacer(minLength: 0)
                 SpoofCountdownRing(started: store.started, deadline: store.deadline)
             }
+            offlineNote
             if !store.health.holding {
                 Text(store.health.detail(acceptedAgo: store.status?.seconds_since_accepted))
                     .font(Type_.caption).foregroundStyle(Palette.text2)
@@ -186,7 +190,7 @@ struct SpoofStatusCard: View {
         VStack(alignment: .leading, spacing: Space.m) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Circle().fill(Palette.ok).frame(width: 8, height: 8)
+                    Circle().fill(store.statusError == nil ? Palette.ok : Palette.warn).frame(width: 8, height: 8)
                     Text("LOCATION").font(Type_.label).tracking(0.8).foregroundStyle(Palette.text3)
                     Spacer(minLength: 0)
                     if !store.statusFresh { Text("Checking").font(Type_.micro).foregroundStyle(Palette.text3) }
@@ -195,6 +199,7 @@ struct SpoofStatusCard: View {
                 Text(realDetail).font(Type_.callout).foregroundStyle(Palette.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            offlineNote
             if let n = store.clearedNote {
                 Banner(tone: .info, text: n) {
                     Button("OK") { withAnimation(Motion.standard) { store.clearedNote = nil } }
@@ -218,6 +223,38 @@ struct SpoofStatusCard: View {
             return "\(p) ended \(SpoofFormat.ago(e)), \(why)."
         }
         return "Last simulated: \(p)."
+    }
+
+    private var unconfirmed: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(spacing: 8) {
+                Circle().fill(Palette.warn).frame(width: 8, height: 8)
+                Text("NOT CONFIRMED").font(Type_.label).tracking(0.8).foregroundStyle(Palette.warn)
+            }
+            Text("Your iPhone may still say \(store.status?.place ?? "the old spot")")
+                .font(.system(size: 22, weight: .semibold)).foregroundStyle(Palette.text)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("It did not answer when the simulated location ended. Unlock it on Wi-Fi with Tailscale on, then try again. Restarting it always clears the location.")
+                .font(Type_.callout).foregroundStyle(Palette.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: onClear) {
+                HStack(spacing: 8) {
+                    Image(systemName: "location.fill").font(.system(size: 15, weight: .semibold))
+                    Text("Real location")
+                }
+            }
+            .buttonStyle(PrimaryButtonStyle())
+        }
+        .padding(Space.l)
+    }
+
+    /// The server is not answering: say that what is shown is the last known state, never pass it off as live.
+    @ViewBuilder private var offlineNote: some View {
+        if store.statusError != nil, let at = store.statusAt {
+            Text("Can't check right now. This was the state \(SpoofFormat.ago(at)).")
+                .font(Type_.caption).foregroundStyle(Palette.warn)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var problem: some View {

@@ -121,6 +121,7 @@ spoof.stale
 spoof.setting
 spoof.error
 spoof.cleared
+spoof.unconfirmed
 spoof.replace
 spoof.search
 spoof.favourites

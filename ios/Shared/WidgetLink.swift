@@ -170,5 +170,15 @@ extension WidgetLink {
         let at = Date(timeIntervalSince1970: t)
         return Date().timeIntervalSince(at) < spoofClearingMax ? at : nil
     }
+    /// `ended` of the stopped location whose return to real the phone confirmed later (a retry after a failed clear).
+    static var spoofConfirmedEnd: Double? {
+        if let u = file("spoof-confirmed"), let d = try? Data(contentsOf: u), let s = String(data: d, encoding: .utf8) { return Double(s) }
+        return UserDefaults.standard.object(forKey: "spoof.confirmed") as? Double
+    }
+    static func confirmSpoofEnd(_ ended: Double?) {
+        guard let ended else { return }
+        if !write(Data(String(ended).utf8), to: "spoof-confirmed") { UserDefaults.standard.set(ended, forKey: "spoof.confirmed") }
+    }
+
     static func clearSpoofClearing() { if let u = file("spoof-clearing") { try? FileManager.default.removeItem(at: u) } }
 }
