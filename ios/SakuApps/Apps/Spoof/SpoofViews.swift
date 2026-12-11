@@ -491,7 +491,7 @@ struct SpoofMapLayer: View {
     @State private var dot: CLLocationCoordinate2D?
     @State private var done: MKPolyline?
     @State private var rest: MKPolyline?
-    /// The route being prepared. Kept here and set without animation: a line added inside one may never be drawn.
+    /// The route being prepared, as far as it is drawn.
     @State private var planned: MKPolyline?
     @State private var dragTip: CGPoint?
     @State private var grab: CGSize = .zero
@@ -537,12 +537,7 @@ struct SpoofMapLayer: View {
                     .annotationTitles(.hidden)
                 }
             }
-                .onChange(of: store.draft == nil ? nil : trip.route?.id, initial: true) { _, id in
-                    let line = id == nil ? nil : trip.route?.polyline
-                    var t = Transaction()
-                    t.disablesAnimations = true
-                    withTransaction(t) { planned = line }
-                }
+                .task(id: store.draft == nil ? nil : trip.route?.id) { await drawRoute() }
                 .task(id: store.isActive ? store.track?.plan.plan_id : nil) { await play() }
                 .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .all))
                 .onMapCameraChange(frequency: .continuous) { _ in camTick &+= 1 }
@@ -560,6 +555,25 @@ struct SpoofMapLayer: View {
                 // Named after the overlay, so the map and the markers share one coordinate space.
                 .coordinateSpace(.named(Self.space))
         }
+    }
+
+    /// Draws the prepared route from start to destination. In steps, outside any animation: a line added to the map
+    /// once, together with the camera move, is never shown.
+    private func drawRoute() async {
+        planned = nil
+        guard store.draft != nil, let c = trip.route?.coords, c.count >= 2 else { return }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        let steps = reduceMotion ? 1 : 26
+        for i in 1...steps {
+            if Task.isCancelled { return }
+            let x = Double(i) / Double(steps)
+            let n = max(2, Int((Double(c.count) * x * x * (3 - 2 * x)).rounded()))
+            planned = MKPolyline(coordinates: Array(c.prefix(n)), count: min(n, c.count))
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        // Once more after the camera has settled.
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        if !Task.isCancelled { planned = MKPolyline(coordinates: c, count: c.count) }
     }
 
     /// Moves the dot between polls: eight small steps a second, the route split once a second.
