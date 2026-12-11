@@ -147,7 +147,7 @@ struct SpoofHome: View {
             position = .region(Self.region(c.latitude, c.longitude))
         }
         .onChange(of: trip.route?.id) { _, id in
-            guard id != nil, let r = trip.route, Demo.screen != "spoof.trip.plan.nocam" else { return }
+            guard id != nil, let r = trip.route else { return }
             withAnimation(.smooth(duration: 0.9)) { position = .region(r.region) }
         }
         .onChange(of: store.draft == nil) { _, none in if none { trip.reset() } }
@@ -488,7 +488,9 @@ struct SpoofMapLayer: View {
     let search: SpoofSearch
     let onTapMap: (Double, Double) -> Void
 
-    @State private var camTick = 0
+    /// Where the pin is on screen. Worked out in callbacks only: asking the map proxy inside `body` ties the view to
+    /// the map it is drawing, and SwiftUI then stops updating both.
+    @State private var pinPoint: CGPoint?
     /// The moving dot and the two halves of its route, refreshed while a trip runs.
     @State private var dot: CLLocationCoordinate2D?
     @State private var done: MKPolyline?
@@ -510,11 +512,10 @@ struct SpoofMapLayer: View {
         MapReader { proxy in
             // Both marks are map annotations, so they stay glued to the map while it moves.
             Map(position: $position, interactionModes: [.pan, .zoom]) {
-                // Always part of the map (an empty one is a point in the ocean): a line inserted into a map that is
-                // already on screen is never drawn, one that only changes is.
+                // Always part of the map; an empty one is a point in the ocean.
                 MapPolyline((planned == nil ? done : nil) ?? Self.noLine).stroke(accent.opacity(0.28), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                 MapPolyline(planned ?? rest ?? Self.noLine).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                if store.draft != nil, trip.mode != .stay, let s = trip.start, Demo.screen != "spoof.trip.plan.nostart" {
+                if store.draft != nil, trip.mode != .stay, let s = trip.start {
                     Annotation("", coordinate: s.coordinate, anchor: .center) {
                         Circle().fill(Palette.bg).frame(width: 16, height: 16)
                             .overlay(Circle().strokeBorder(Palette.text, lineWidth: 4))
@@ -528,7 +529,7 @@ struct SpoofMapLayer: View {
                     }
                     .annotationTitles(.hidden)
                 }
-                if let d = store.draft, Demo.screen != "spoof.trip.plan.nopin" {
+                if let d = store.draft {
                     Annotation("", coordinate: d.coordinate, anchor: UnitPoint(x: 0.5, y: SpoofPin.tipY / SpoofPin.height)) {
                         SpoofPin(lifted: dragTip != nil, drops: true)
                             .id(dropID)
@@ -541,7 +542,15 @@ struct SpoofMapLayer: View {
                 .task(id: store.draft == nil ? nil : trip.route?.id) { await drawRoute() }
                 .task(id: store.isActive ? store.track?.plan.plan_id : nil) { await play() }
                 .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .all))
-                .onMapCameraChange(frequency: .continuous) { _ in camTick &+= 1 }
+                .onMapCameraChange(frequency: .continuous) { _ in findPin(proxy) }
+                // The map may not know its own geometry yet when a place first appears: look again for a moment.
+                .task(id: pinKey) {
+                    for _ in 0..<15 {
+                        findPin(proxy)
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        if Task.isCancelled { return }
+                    }
+                }
                 .onMapCameraChange(frequency: .onEnd) { ctx in
                     search.bias(to: ctx.region)
                     if !Demo.isOn {
@@ -553,12 +562,6 @@ struct SpoofMapLayer: View {
                     if let c = proxy.convert(pt, from: .named(Self.space)) { onTapMap(c.latitude, c.longitude) }
                 }
                 .overlay(alignment: .topLeading) { markers(proxy) }
-                .overlay(alignment: .center) {
-                    if Demo.screen?.hasPrefix("spoof.trip") == true {
-                        Text(verbatim: "planned \(planned?.pointCount ?? -1) rest \(rest?.pointCount ?? -1) route \(trip.route?.coords.count ?? -1) draft \(store.draft != nil) ticks \(camTick) rect \(planned.map { "\($0.boundingMapRect)" } ?? "")")
-                            .font(.system(size: 14)).foregroundStyle(.white).background(.black)
-                    }
-                }
                 // Named after the overlay, so the map and the markers share one coordinate space.
                 .coordinateSpace(.named(Self.space))
         }
@@ -595,10 +598,8 @@ struct SpoofMapLayer: View {
     }
 
     @ViewBuilder private func markers(_ proxy: MapProxy) -> some View {
-        let _ = camTick
         ZStack(alignment: .topLeading) {
-            if let d = store.draft,
-               let p = dragTip ?? proxy.convert(d.coordinate, to: .named(Self.space)) {
+            if store.draft != nil, let p = dragTip ?? pinPoint {
                 // The finger target over the pin annotation; it draws the pin itself only while dragged.
                 SpoofPin(lifted: true)
                     .opacity(dragTip == nil ? 0.011 : 1)
@@ -607,14 +608,13 @@ struct SpoofMapLayer: View {
                     .accessibilityLabel("Place pin. Drag to move it.")
             }
         }
-        // The map may not know its own geometry yet when a place first appears: look again for a moment.
-        .task(id: dropID) {
-            for _ in 0..<15 {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                if Task.isCancelled { return }
-                camTick &+= 1
-            }
-        }
+    }
+
+    private var pinKey: String { store.draft.map { "\($0.lat),\($0.lon),\(dropID)" } ?? "" }
+
+    private func findPin(_ proxy: MapProxy) {
+        let p = store.draft.flatMap { proxy.convert($0.coordinate, to: .named(Self.space)) }
+        if p != pinPoint { pinPoint = p }
     }
 
     private func pinDrag(_ proxy: MapProxy, from tip: CGPoint) -> some Gesture {
@@ -641,7 +641,7 @@ struct SpoofMapLayer: View {
                 search.name(lat, lon) { label, sub in
                     guard let cur = store.draft, cur.lat == lat, cur.lon == lon else { return }
                     SpoofTelemetry.shared.log("action", ["what": "place", "how": "map", "place": SpoofTelemetry.name(label)])
-            withAnimation(Motion.quick) { store.draft = SpoofDraft(lat: lat, lon: lon, label: label, subtitle: sub) }
+                    withAnimation(Motion.quick) { store.draft = SpoofDraft(lat: lat, lon: lon, label: label, subtitle: sub) }
                 }
             }
     }
