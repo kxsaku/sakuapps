@@ -147,7 +147,7 @@ struct SpoofHome: View {
             position = .region(Self.region(c.latitude, c.longitude))
         }
         .onChange(of: trip.route?.id) { _, id in
-            guard id != nil, let r = trip.route else { return }
+            guard id != nil, let r = trip.route, Demo.screen != "spoof.trip.plan.nocam" else { return }
             withAnimation(.smooth(duration: 0.9)) { position = .region(r.region) }
         }
         .onChange(of: store.draft == nil) { _, none in if none { trip.reset() } }
@@ -514,7 +514,7 @@ struct SpoofMapLayer: View {
                 // already on screen is never drawn, one that only changes is.
                 MapPolyline((planned == nil ? done : nil) ?? Self.noLine).stroke(accent.opacity(0.28), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                 MapPolyline(planned ?? rest ?? Self.noLine).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                if store.draft != nil, trip.mode != .stay, let s = trip.start {
+                if store.draft != nil, trip.mode != .stay, let s = trip.start, Demo.screen != "spoof.trip.plan.nostart" {
                     Annotation("", coordinate: s.coordinate, anchor: .center) {
                         Circle().fill(Palette.bg).frame(width: 16, height: 16)
                             .overlay(Circle().strokeBorder(Palette.text, lineWidth: 4))
@@ -528,7 +528,7 @@ struct SpoofMapLayer: View {
                     }
                     .annotationTitles(.hidden)
                 }
-                if let d = store.draft {
+                if let d = store.draft, Demo.screen != "spoof.trip.plan.nopin" {
                     Annotation("", coordinate: d.coordinate, anchor: UnitPoint(x: 0.5, y: SpoofPin.tipY / SpoofPin.height)) {
                         SpoofPin(lifted: dragTip != nil, drops: true)
                             .id(dropID)
@@ -553,6 +553,12 @@ struct SpoofMapLayer: View {
                     if let c = proxy.convert(pt, from: .named(Self.space)) { onTapMap(c.latitude, c.longitude) }
                 }
                 .overlay(alignment: .topLeading) { markers(proxy) }
+                .overlay(alignment: .center) {
+                    if Demo.screen?.hasPrefix("spoof.trip") == true {
+                        Text(verbatim: "planned \(planned?.pointCount ?? -1) rest \(rest?.pointCount ?? -1) route \(trip.route?.coords.count ?? -1) draft \(store.draft != nil) ticks \(camTick) rect \(planned.map { "\($0.boundingMapRect)" } ?? "")")
+                            .font(.system(size: 14)).foregroundStyle(.white).background(.black)
+                    }
+                }
                 // Named after the overlay, so the map and the markers share one coordinate space.
                 .coordinateSpace(.named(Self.space))
         }

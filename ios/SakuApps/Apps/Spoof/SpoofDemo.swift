@@ -93,7 +93,7 @@ enum SpoofDemo {
                           problem: "The phone did not answer in time. It must be unlocked, on Wi-Fi, with Tailscale on.")
         case "spoof.cleared":
             store.demoSet(status: nil, draft: nil, cleared: SpoofStore.reopenNote)
-        case "spoof.trip.plan", "spoof.trip.review", "spoof.trip.error":
+        case "spoof.trip.plan", "spoof.trip.plan.nostart", "spoof.trip.plan.nopin", "spoof.trip.plan.nocam", "spoof.trip.review", "spoof.trip.error":
             store.trip.mode = .drive
             store.trip.start = SpoofTripStart(lat: union.lat, lon: union.lon, label: union.title, kind: .picked)
             store.demoSet(status: nil, draft: SpoofDraft(lat: waterTower.lat, lon: waterTower.lon, label: waterTower.title,
