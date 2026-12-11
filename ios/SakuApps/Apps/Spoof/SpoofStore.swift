@@ -1,3 +1,5 @@
+import CoreLocation
+import MapKit
 import SwiftUI
 import UIKit
 import WidgetKit
@@ -39,6 +41,14 @@ final class SpoofStore: ObservableObject {
     @Published var clearedNote: String?
     @Published var draft: SpoofDraft?
     @Published var minutes = SpoofDuration.standard
+    /// The trip being prepared.
+    let trip = SpoofTripModel()
+    /// The running trip's route and speeds (GET api/trip/<id>).
+    @Published private(set) var track: SpoofTrack?
+    @Published private(set) var extending = false
+    /// Server clock minus this phone's clock: the largest seen, which is the reply that travelled fastest.
+    private var skew: Double?
+    private var trackLoading: String?
 
     private static let pinKey = "spoof.pin"
     private static let widgetTokenKey = "spoof.widget.token"
@@ -84,6 +94,114 @@ final class SpoofStore: ObservableObject {
     var activeCoordinate: (lat: Double, lon: Double)? {
         guard isActive, let la = status?.lat, let lo = status?.lon else { return nil }
         return (la, lo)
+    }
+
+    // MARK: trips
+
+    /// Seconds into the running trip.
+    private func tripClock(at now: Date) -> Double? {
+        guard isActive, let s = status, let tr = s.trip, let t = tr.t, let st = s.server_time, let at = statusAt else { return nil }
+        if tr.phase == "starting" { return 0 }
+        if tr.phase == "arrived" { return tr.duration_s ?? t }        // the server stops counting there
+        return max(0, now.timeIntervalSince1970 + (skew ?? (st - at.timeIntervalSince1970)) - (st - t))
+    }
+
+    func tripMoment(at now: Date) -> SpoofTripMoment? {
+        guard let tr = status?.trip, let t = tripClock(at: now) else { return nil }
+        var m: SpoofTripMoment
+        if let k = track, k.plan.plan_id == tr.plan_id { m = k.moment(at: t) }
+        else {
+            m = SpoofTripMoment()
+            let dur = tr.duration_s ?? 0
+            m.eta = max(0, dur - t)
+            m.arrived = tr.phase == "arrived" || (dur > 0 && t >= dur)
+            m.progress = m.arrived ? 1 : tr.progress ?? 0
+            m.mph = m.arrived ? 0 : tr.speed_mph ?? 0
+        }
+        if tr.phase == "starting" { m.starting = true; m.mph = 0 }
+        return m
+    }
+
+    var tripArrived: Bool { tripMoment(at: Date())?.arrived ?? false }
+
+    /// When the trip reached (or will reach) its end, for the stay countdown.
+    var tripArrival: Date? {
+        guard let tr = status?.trip, let d = tr.duration_s else { return nil }
+        if tr.phase == "arrived" { return started?.addingTimeInterval(d) }
+        return tripClock(at: Date()).map { Date().addingTimeInterval(d - $0) }
+    }
+
+    /// Where the simulated dot is; nil when the location is real.
+    func dot(at now: Date) -> CLLocationCoordinate2D? {
+        if let k = track, k.plan.plan_id == status?.trip?.plan_id, let t = tripClock(at: now) { return k.coordinate(at: t) }
+        return activeCoordinate.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+    }
+
+    func routeSplit(at now: Date) -> (done: MKPolyline, rest: MKPolyline)? {
+        guard let k = track, k.plan.plan_id == status?.trip?.plan_id, let t = tripClock(at: now) else { return nil }
+        return k.split(at: t)
+    }
+
+    private func loadTrack() async {
+        guard let id = status?.trip?.plan_id else { if track != nil { track = nil }; return }
+        guard track?.plan.plan_id != id, trackLoading != id else { return }
+        trackLoading = id
+        defer { trackLoading = nil }
+        if let p: SpoofTripPlan = try? await api.get("api/trip/\(id)"), status?.trip?.plan_id == id { track = SpoofTrack(p) }
+    }
+
+    func startTrip(_ d: SpoofDraft, plan p: SpoofTripPlan) async {
+        guard !action.busy else { return }
+        trip.problem = nil
+        clearedNote = nil
+        let mode = trip.mode
+        withAnimation(Motion.standard) { action = .setting(label: "\(mode.title) to \(p.dest_label ?? d.label)", since: Date()) }
+        defer { withAnimation(Motion.standard) { action = .idle } }
+        struct Reply: Decodable { let now: SpoofStatus? }
+        func done() { withAnimation(Motion.sheet) { draft = nil; trip.reset() } }
+        do {
+            let (data, http) = try await api.raw("POST", "api/trip/start", json: ["plan_id": p.plan_id, "hold_minutes": trip.hold], timeout: 150)
+            if let s = (try? api.decodeJSON(data, as: Reply.self))?.now { apply(s, at: Date()) }
+            done()
+            if http.statusCode == 202 {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                toaster.show("Started. Your iPhone has not taken it yet; it keeps trying.", tone: .warn, seconds: 6)
+            } else {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
+            await refreshStatus()
+        } catch is CancellationError {
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            await refreshStatus()
+            if isActive, status?.trip?.plan_id == p.plan_id { done() }          // the reply was lost, the trip is on
+            else { withAnimation(Motion.standard) { trip.problem = error.localizedDescription } }
+        }
+    }
+
+    /// More time, for a place or at the end of a trip.
+    func extend(_ m: Int) async {
+        guard !extending else { return }
+        extending = true
+        defer { extending = false }
+        do {
+            try await api.raw("POST", "api/extend", json: ["minutes": m], timeout: 40)
+            await refreshStatus()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            toaster.show("Added \(SpoofDuration.label(m))", tone: .ok)
+        } catch { report(error) }
+    }
+
+    /// After arriving: prepare the same trip the other way.
+    func planWayBack() {
+        guard let k = track, let tr = status?.trip, let mode = SpoofMode(rawValue: tr.travel ?? "") else { return }
+        let name = tr.start_label ?? ""
+        let generic = name.isEmpty || name == "Simulated spot" || name == "Where your iPhone is"
+        withAnimation(Motion.sheet) {
+            trip.reset()
+            trip.mode = mode
+            draft = SpoofDraft(lat: k.start.latitude, lon: k.start.longitude, label: generic ? "Where the trip began" : name, subtitle: "")
+        }
     }
 
     // MARK: sign-in
@@ -182,9 +300,14 @@ final class SpoofStore: ObservableObject {
         if wasRunning == true, !s.running, !s.unconfirmed, action != .idle || statusFresh {
             clearedNote = Self.reopenNote                 // ended by the limit, the widget or elsewhere
         } else if s.running { clearedNote = nil }
+        if let st = s.server_time {
+            let k = st - at.timeIntervalSince1970
+            if let old = skew, abs(old - k) < 5 { skew = max(old, k) } else { skew = k }
+        }
         if s != status {
             // Only the meaningful changes move things on screen; seconds counters update in place.
-            if s.running != wasRunning || s.label != status?.label || s.health != status?.health || s.clear_ok != status?.clear_ok {
+            if s.running != wasRunning || s.label != status?.label || s.health != status?.health || s.clear_ok != status?.clear_ok
+                || s.trip?.phase != status?.trip?.phase || s.trip?.plan_id != status?.trip?.plan_id {
                 withAnimation(Motion.standard) { status = s }
             } else {
                 status = s
@@ -193,6 +316,7 @@ final class SpoofStore: ObservableObject {
         statusAt = at
         if !statusFresh { statusFresh = true }
         nudgeWidget()
+        if s.trip?.plan_id != track?.plan.plan_id { Task { await loadTrack() } }
     }
 
     /// Polls every ~5 s while the screen is open and the app active. Cancelled by the caller's task.
@@ -367,7 +491,7 @@ final class SpoofStore: ObservableObject {
     /// Reloads the widget when what it shows changed (reloads asked from the foreground are free).
     private func nudgeWidget() {
         guard !Demo.isOn, let s = status else { return }
-        let sig = "\(s.running)|\(s.label ?? "")|\(Int(s.deadline ?? 0))|\(s.health ?? "")|\(s.last_label ?? "")|\(s.clear_ok == false)"
+        let sig = "\(s.running)|\(s.label ?? "")|\(Int(s.deadline ?? 0))|\(s.health ?? "")|\(s.last_label ?? "")|\(s.clear_ok == false)|\(s.trip?.plan_id ?? "")|\(s.trip?.phase ?? "")"
         guard sig != widgetSignature else { return }
         widgetSignature = sig
         WidgetCenter.shared.reloadTimelines(ofKind: WidgetLink.spoofKind)

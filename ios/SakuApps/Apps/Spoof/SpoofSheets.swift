@@ -20,6 +20,8 @@ struct SpoofInfoSheet: View {
                       "When you start, have your iPhone unlocked, on Wi-Fi, with Tailscale on. Starting takes up to 40 seconds. If the phone later locks or leaves Wi-Fi it may stop holding; SakuSpoof says so and keeps trying.")
                 point("How it ends",
                       "At the time limit, or with Real location, here or on the widget. Apps that are already open, like Maps, keep showing the old spot until you close and reopen them.")
+                point("Trips",
+                      "Drive, Bike and Walk follow Apple's route at a believable speed, waiting at lights and stop signs. If the phone stops taking it on the way, the dot may show your real location, then resumes where the trip should be by then. Trips only work in Southern California.")
                 point("Alerts",
                       "You get a notification five minutes before the limit, when it ends on its own, and when it stops holding.")
                 point("App installs",
@@ -134,7 +136,8 @@ struct SpoofWidgetGallery: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xl) {
-                    if Demo.screen != "spoof.widgets.lock" {
+                    if Demo.screen == "spoof.widgets.trip" { tripStates }
+                    if Demo.screen == "spoof.widgets" {
                     SectionLabel(text: "Home Screen")
                     HStack(alignment: .top, spacing: Space.l) {
                         small(.sample())
@@ -144,6 +147,7 @@ struct SpoofWidgetGallery: View {
                     medium(.sample(minutesLeft: nil))
                     medium(.sample(minutesLeft: 94, total: 120, place: "Shibuya Crossing", health: "stale"))
                     }
+                    if Demo.screen != "spoof.widgets.trip" {
                     HStack(alignment: .top, spacing: Space.l) {
                         small(unconfirmed)
                         small(clearing)
@@ -161,6 +165,7 @@ struct SpoofWidgetGallery: View {
                         lock(.accessoryRectangular, .sample(minutesLeft: nil))
                         lock(.accessoryRectangular, .sample(minutesLeft: 41, health: "stale"))
                     }
+                    }
                 }
                 .padding(Space.xl)
             }
@@ -168,6 +173,33 @@ struct SpoofWidgetGallery: View {
             .toolbar { ToolbarItem(placement: .topBarLeading) { AppsButton(action: goHome) } }
             .navigationTitle("Widgets")
             .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private func tripEntry(_ travel: String, t: Double, hold: Double = 30, health: String = "live") -> SpoofWidgetEntry {
+        var e = SpoofWidgetEntry.sample(minutesLeft: 11 - t / 60 + hold, place: "Water Tower", health: health)
+        e = SpoofWidgetEntry(date: e.date, status: {
+            var s = e.status
+            s?.mode = "route"
+            s?.trip = SpoofTripStatus(travel: travel, phase: t >= 660 ? "arrived" : "moving", t: t, duration_s: 660,
+                                      eta_s: max(0, 660 - t), progress: min(1, t / 660), speed_mph: 24, distance_m: 3240,
+                                      start_label: "Union Station", dest_label: "Water Tower", plan_id: "demo")
+            return s
+        }(), fetchedAt: e.fetchedAt, problem: nil)
+        return e
+    }
+
+    @ViewBuilder private var tripStates: some View {
+        HStack(alignment: .top, spacing: Space.l) {
+            small(tripEntry("drive", t: 260))
+            small(tripEntry("walk", t: 700))
+        }
+        medium(tripEntry("drive", t: 260))
+        medium(tripEntry("bike", t: 420, health: "stale"))
+        medium(tripEntry("drive", t: 700))
+        HStack(alignment: .center, spacing: Space.l) {
+            lock(.accessoryCircular, tripEntry("drive", t: 260))
+            lock(.accessoryRectangular, tripEntry("drive", t: 260))
         }
     }
 

@@ -25,6 +25,8 @@ struct SpoofStatus: Codable, Equatable {
     var clear_ok: Bool?
     var last_label: String?
     var install_running: Bool?
+    // a trip (mode "route")
+    var trip: SpoofTripStatus? = nil
 
     /// Converts a server timestamp to this device's clock, using the server time of the reply (clock skew safe).
     func local(_ ts: Double?, fetchedAt: Date) -> Date? {
@@ -45,6 +47,21 @@ struct SpoofStatus: Codable, Equatable {
         guard let p, !p.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         return p
     }
+}
+
+/// A running drive, ride or walk, at `server_time`.
+struct SpoofTripStatus: Codable, Equatable {
+    var travel: String?             // drive | bike | walk
+    var phase: String?              // starting | moving | arrived
+    var t: Double?
+    var duration_s: Double?
+    var eta_s: Double?
+    var progress: Double?
+    var speed_mph: Double?
+    var distance_m: Double?
+    var start_label: String?
+    var dest_label: String?
+    var plan_id: String?
 }
 
 /// How well the phone is holding a running simulated location, from `health`.

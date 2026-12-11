@@ -41,9 +41,26 @@ struct SpoofDraft: Equatable {
     var coordText: String { String(format: "%.5f, %.5f", lat, lon) }
 }
 
-/// How the phone should be placed. Only "stay here" exists today; travel modes (drive, bike, walk along a route)
-/// will join this enum and the "mode" row of the place card.
-enum SpoofMode: String { case stay }
+/// How the phone should be placed: standing still, or travelling a real route at realistic speed.
+enum SpoofMode: String, CaseIterable {
+    case stay, drive, bike, walk
+    var title: String {
+        switch self { case .stay: return "Stay"; case .drive: return "Drive"; case .bike: return "Bike"; case .walk: return "Walk" }
+    }
+    /// "a driving route"
+    var noun: String {
+        switch self { case .stay: return ""; case .drive: return "driving"; case .bike: return "cycling"; case .walk: return "walking" }
+    }
+    /// "Start the drive"
+    var trip: String {
+        switch self { case .stay: return "stay"; case .drive: return "drive"; case .bike: return "ride"; case .walk: return "walk" }
+    }
+    /// "Driving to ..."
+    var verb: String {
+        switch self { case .stay: return "Staying"; case .drive: return "Driving"; case .bike: return "Riding"; case .walk: return "Walking" }
+    }
+    var moving: String { "On the way" }
+}
 
 enum SpoofDuration {
     static let choices = [15, 30, 60, 120, 240]

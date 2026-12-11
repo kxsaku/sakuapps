@@ -94,20 +94,41 @@ struct SpoofWidgetFacts {
     var place: String { status?.place ?? "Unnamed place" }
     var health: SpoofHealth { SpoofHealth(status?.health) }
 
-    /// 0...1 of the time still left.
+    // A trip counts down to its arrival first, then (arrived) to the end of the stay like any simulated place.
+    var arrival: Date? { status?.trip?.eta_s.map { fetched.addingTimeInterval($0) } }
+    var travelling: Bool {
+        guard isActive, let t = status?.trip, t.phase != "arrived", let a = arrival else { return false }
+        return a > now
+    }
+    /// What the countdown runs to.
+    var target: Date? { travelling ? arrival : deadline }
+    /// SIMULATED, or SIMULATED DRIVE / RIDE / WALK on the way.
+    var simulatedTitle: String {
+        guard travelling else { return "Simulated" }
+        switch status?.trip?.travel { case "bike": return "Simulated ride"; case "walk": return "Simulated walk"; default: return "Simulated drive" }
+    }
+    var placeLine: String { travelling ? "To \(place)" : place }
+
+    /// The ring and bar: time still left, or how far along a trip is.
     var fractionLeft: Double {
+        if travelling, let t = status?.trip, let dur = t.duration_s, dur > 0, let a = arrival {
+            return min(max(1 - a.timeIntervalSince(now) / dur, 0), 1)
+        }
+        if status?.trip != nil, let a = arrival, let d = deadline, a > now.addingTimeInterval(-4 * 3600), d > a, status?.trip?.phase != "arrived" {
+            return min(max(d.timeIntervalSince(now) / d.timeIntervalSince(a), 0), 1)
+        }
         guard let a = started, let d = deadline, d > a else { return 1 }
         return min(max(d.timeIntervalSince(now) / d.timeIntervalSince(a), 0), 1)
     }
 
     var minutesLeft: Int {
-        guard let d = deadline else { return 0 }
+        guard let d = target else { return 0 }
         return max(0, Int((d.timeIntervalSince(now) / 60).rounded(.up)))
     }
 
     /// now...deadline for Text(timerInterval:), never an inverted range.
     var timerRange: ClosedRange<Date> {
-        let d = deadline ?? now
+        let d = target ?? now
         return now...max(d, now.addingTimeInterval(1))
     }
 
@@ -118,7 +139,7 @@ struct SpoofWidgetFacts {
         return f.string(from: d)
     }
 
-    var untilText: String { deadline.map { "Until \(Self.clock($0))" } ?? "" }
+    var untilText: String { travelling ? arrival.map { "Arrives \(Self.clock($0))" } ?? "" : deadline.map { "Until \(Self.clock($0))" } ?? "" }
 
     /// Nil while holding well; otherwise a short word and its colour.
     var healthNote: (short: String, long: String, color: Color)? {
@@ -306,8 +327,8 @@ private struct SWSmall: View {
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 3)
                 Spacer(minLength: 0)
             } else if f.isActive {
-                SWOverline(text: "Simulated", color: SWTheme.rose, dot: SWTheme.rose)
-                Text(f.place)
+                SWOverline(text: f.simulatedTitle, color: SWTheme.rose, dot: SWTheme.rose)
+                Text(f.placeLine)
                     .font(.system(size: 17, weight: .semibold)).foregroundStyle(SWTheme.text)
                     .lineLimit(2).minimumScaleFactor(0.85)
                     .padding(.top, 6)
@@ -380,21 +401,21 @@ private struct SWMedium: View {
                 VStack(spacing: 0) {
                     SWTimer(f: f, size: 16, weight: .semibold, alignment: .center)
                         .frame(width: 74)
-                    Text("left").font(.system(size: 10, weight: .medium)).foregroundStyle(SWTheme.text3)
+                    Text(f.travelling ? "to go" : "left").font(.system(size: 10, weight: .medium)).foregroundStyle(SWTheme.text3)
                 }
             }
             .frame(width: 96, height: 96)
 
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    SWOverline(text: "Simulated", color: SWTheme.rose, dot: SWTheme.rose)
+                    SWOverline(text: f.simulatedTitle, color: SWTheme.rose, dot: SWTheme.rose)
                     Spacer(minLength: 4)
                     if let h = f.healthNote {
                         Text(h.short).font(.system(size: 11, weight: .semibold)).foregroundStyle(h.color)
                             .lineLimit(1)
                     }
                 }
-                Text(f.place)
+                Text(f.placeLine)
                     .font(.system(size: 18, weight: .semibold)).foregroundStyle(SWTheme.text)
                     .lineLimit(2).minimumScaleFactor(0.85)
                     .padding(.top, 5)
@@ -463,7 +484,7 @@ private struct SWRectangular: View {
                     SWTimer(f: f, size: 14, weight: .semibold, color: .primary, alignment: .trailing)
                         .frame(maxWidth: 62, alignment: .trailing)
                 }
-                Text(f.healthNote.map { "\($0.short) · \(f.place)" } ?? f.place)
+                Text(f.healthNote.map { "\($0.short) · \(f.place)" } ?? f.placeLine)
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
                     .privacySensitive()
                 SWBar(fraction: f.fractionLeft, height: 3, tint: .primary, track: .primary.opacity(0.22))
@@ -520,7 +541,7 @@ private struct SWInline: View {
     let f: SpoofWidgetFacts
     var body: some View {
         if f.isActive {
-            Text("Simulated · \(f.minutesLeft) min left")
+            Text("\(f.simulatedTitle) · \(f.minutesLeft) min left")
         } else {
             Text(f.unknown ? "SakuSpoof: no data" : f.realTitle)
         }

@@ -52,8 +52,12 @@ struct SpoofStatusCard: View {
             Circle().fill(f == .active || f == .setting ? accent : f == .real ? Palette.ok : f == .unconfirmed ? Palette.warn : Palette.text3).frame(width: 8, height: 8)
             Text(compactText(f)).font(Type_.callout.weight(.semibold)).foregroundStyle(Palette.text).lineLimit(1)
             Spacer(minLength: Space.s)
-            if f == .active, let d = store.deadline {
-                SpoofCountdown(deadline: d).font(Type_.callout.weight(.semibold).monospacedDigit()).foregroundStyle(accent)
+            if f == .active || f == .unconfirmed {
+                Button(action: onClear) {
+                    Text("Real location").font(Type_.caption.weight(.semibold)).foregroundStyle(Palette.bg)
+                        .padding(.horizontal, 12).frame(height: 30).background(accent, in: Capsule())
+                }
+                .buttonStyle(PressScale(amount: 0.95))
             }
         }
         .padding(.horizontal, Space.l)
@@ -94,6 +98,10 @@ struct SpoofStatusCard: View {
 
     private var active: some View {
         VStack(alignment: .leading, spacing: Space.m) {
+            if store.status?.trip != nil {
+                SpoofTripStatusView(store: store)
+                offlineNote
+            } else {
             HStack(alignment: .center, spacing: Space.l) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -116,14 +124,8 @@ struct SpoofStatusCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity)
             }
-            Button(action: onClear) {
-                HStack(spacing: 8) {
-                    Image(systemName: "location.fill").font(.system(size: 15, weight: .semibold))
-                    Text("Real location")
-                }
             }
-            .buttonStyle(PrimaryButtonStyle())
-            .accessibilityHint("Ends the simulated location")
+            SpoofActiveButtons(store: store, onClear: onClear)
         }
         .padding(Space.l)
     }
@@ -380,6 +382,7 @@ struct SpoofSearchField: View {
     @ObservedObject var search: SpoofSearch
     var focused: FocusState<Bool>.Binding
     let active: Bool
+    var prompt = "Search for a place"
     let cancel: () -> Void
     @Environment(\.appAccent) private var accent
 
@@ -387,7 +390,7 @@ struct SpoofSearchField: View {
         HStack(spacing: Space.m) {
             HStack(spacing: Space.s) {
                 Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.text3)
-                TextField("", text: $search.query, prompt: Text("Search for a place").foregroundColor(Palette.text3))
+                TextField("", text: $search.query, prompt: Text(prompt).foregroundColor(Palette.text3))
                     .font(Type_.body)
                     .foregroundStyle(Palette.text)
                     .focused(focused)
@@ -421,7 +424,9 @@ struct SpoofSearchField: View {
 
 struct SpoofDraftCard: View {
     @ObservedObject var store: SpoofStore
+    @ObservedObject var trip: SpoofTripModel
     let draft: SpoofDraft
+    let pickStart: () -> Void
     let start: () -> Void
     let save: () -> Void
     let discard: () -> Void
@@ -457,8 +462,13 @@ struct SpoofDraftCard: View {
                 smallIcon("xmark", "Discard this place", action: discard)
             }
 
+            SpoofModePicker(mode: $trip.mode)
+
+            if trip.mode != .stay {
+                SpoofTripSetup(store: store, trip: trip, draft: draft, pickStart: pickStart)
+                    .transition(.opacity)
+            } else {
             VStack(alignment: .leading, spacing: Space.s) {
-                // Mode row: only "stay here" today; travel modes will sit beside it.
                 Text("Stay here for").font(Type_.caption.weight(.medium)).foregroundStyle(Palette.text2)
                 SpoofDurationPicker(minutes: $store.minutes)
             }
@@ -483,11 +493,13 @@ struct SpoofDraftCard: View {
                 .multilineTextAlignment(.center)
             }
             .buttonStyle(.plain)
+            }
         }
         .padding(Space.l)
         .background(Palette.surface1, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
         .animation(Motion.standard, value: store.setProblem)
+        .task(id: trip.key(draft)) { await trip.findRoute(to: draft, store: store) }
     }
 
     private func smallIcon(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {

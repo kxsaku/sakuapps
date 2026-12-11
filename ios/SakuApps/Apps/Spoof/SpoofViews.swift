@@ -43,8 +43,11 @@ enum SpoofStop: Int, CaseIterable { case collapsed, half, full }
 
 struct SpoofHome: View {
     @ObservedObject var store: SpoofStore
+    @ObservedObject var trip: SpoofTripModel
     let goHome: () -> Void
 
+    /// The map keeps the moving dot in view until a finger moves the map.
+    @State private var following = true
     @StateObject private var search = SpoofSearch()
     @State private var position: MapCameraPosition
     @State private var stop: SpoofStop
@@ -64,6 +67,7 @@ struct SpoofHome: View {
 
     init(store: SpoofStore, goHome: @escaping () -> Void) {
         self.store = store
+        self.trip = store.trip
         self.goHome = goHome
         _position = State(initialValue: SpoofHome.initialPosition(store))
         _stop = State(initialValue: store.isActive || store.draft != nil ? .collapsed : .half)
@@ -101,7 +105,7 @@ struct SpoofHome: View {
             let visible = heights[stop] ?? collapsedH
 
             ZStack(alignment: .bottom) {
-                SpoofMapLayer(store: store, position: $position, dropID: $dropID, search: search,
+                SpoofMapLayer(store: store, trip: trip, position: $position, dropID: $dropID, search: search,
                               onTapMap: tapMap)
                     .ignoresSafeArea()
 
@@ -122,6 +126,26 @@ struct SpoofHome: View {
             guard phase == .active else { return }
             await store.poll()
         }
+        .task(id: followKey) {
+            guard following, phase == .active else { return }
+            while !Task.isCancelled, travelling {
+                if let c = store.dot(at: Date().addingTimeInterval(1)) {
+                    withAnimation(reduceMotion ? nil : .linear(duration: 1)) { position = .region(Self.region(c.latitude, c.longitude)) }
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        .onChange(of: position.positionedByUser) { _, byUser in if byUser { following = false } }
+        .onChange(of: store.status?.trip?.plan_id) { _, id in
+            guard id != nil else { return }
+            following = true
+            withAnimation(Motion.sheet) { stop = .collapsed }
+        }
+        .onChange(of: trip.route?.id) { _, id in
+            guard id != nil, let r = trip.route else { return }
+            withAnimation(.smooth(duration: 0.9)) { position = .region(r.region) }
+        }
+        .onChange(of: store.draft == nil) { _, none in if none { trip.reset() } }
         .onChange(of: searchFocused) { _, on in
             if on {
                 withAnimation(Motion.motion(Motion.sheet, reduced: reduceMotion)) { searchMode = true; stop = .full }
@@ -160,6 +184,15 @@ struct SpoofHome: View {
         }
         .onAppear(perform: demoSetup)
     }
+
+    /// A trip is on the move and nothing is being prepared over it.
+    private var travelling: Bool {
+        store.isActive && store.status?.trip != nil && store.draft == nil && !store.tripArrived
+    }
+    private var followKey: String {
+        "\(following)|\(phase == .active)|\(store.status?.trip?.plan_id ?? "")|\(store.status?.trip?.phase ?? "")|\(store.draft == nil)"
+    }
+    private var planningTrip: Bool { store.draft != nil && trip.mode != .stay && !isSetting }
 
     // MARK: top bar
 
@@ -256,18 +289,26 @@ struct SpoofHome: View {
                 .accessibilityLabel("Resize the panel")
                 .accessibilityAddTraits(.isButton)
 
-            SpoofStatusCard(store: store, compact: searchMode) { Task { await store.clear() } }
+            SpoofStatusCard(store: store, compact: searchMode || planningTrip) { Task { await store.clear() } }
 
-            SpoofSearchField(search: search, focused: $searchFocused, active: searchMode) { endSearch() }
+            if searchMode || !planningTrip {
+                SpoofSearchField(search: search, focused: $searchFocused, active: searchMode,
+                                 prompt: trip.pickingStart ? "Search for a start" : "Search for a place") { endSearch() }
+            }
 
             if let d = store.draft, !searchMode, !isSetting {
-                SpoofDraftCard(store: store, draft: d,
+                if let p = trip.plan, trip.mode != .stay {
+                    SpoofReviewCard(store: store, trip: trip, plan: p, draft: d) { Task { await store.startTrip(d, plan: p) } }
+                        .transition(.opacity)
+                } else {
+                SpoofDraftCard(store: store, trip: trip, draft: d, pickStart: pickStart,
                                start: { requestStart() },
                                save: { saveName = d.label; saving = true },
                                discard: { withAnimation(Motion.standard) { store.draft = nil; store.setProblem = nil } },
                                info: { showInfo = true })
                     .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)),
                                             removal: .opacity))
+                }
             }
         }
         .padding(.horizontal, Space.l)
@@ -317,10 +358,20 @@ struct SpoofHome: View {
     // MARK: actions
 
     private func tapMap(_ lat: Double, _ lon: Double) {
+        if trip.pickingStart {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            setStart(lat, lon, "Chosen point")
+            search.name(lat, lon) { label, _ in
+                guard let s = trip.start, s.lat == lat, s.lon == lon else { return }
+                trip.start = SpoofTripStart(lat: lat, lon: lon, label: label, kind: .picked)
+            }
+            return
+        }
         if searchMode || searchFocused {
             endSearch()
             return
         }
+        guard trip.plan == nil, !store.action.busy else { return }      // reviewing: a stray tap must not lose the plan
         drop(lat, lon)
     }
 
@@ -339,7 +390,19 @@ struct SpoofHome: View {
         }
     }
 
+    /// "Search or tap the map" for the start of a trip.
+    private func pickStart() {
+        trip.pickingStart = true
+        withAnimation(Motion.motion(Motion.sheet, reduced: reduceMotion)) { searchMode = true; stop = .half }
+    }
+
+    private func setStart(_ lat: Double, _ lon: Double, _ label: String) {
+        trip.start = SpoofTripStart(lat: lat, lon: lon, label: label, kind: .picked)
+        endSearch()
+    }
+
     private func pick(_ d: SpoofDraft, minutes: Int?) {
+        if trip.pickingStart { setStart(d.lat, d.lon, d.label); return }
         searchFocused = false
         dropID += 1
         withAnimation(Motion.motion(Motion.sheet, reduced: reduceMotion)) {
@@ -356,6 +419,7 @@ struct SpoofHome: View {
     private func endSearch() {
         searchFocused = false
         search.query = ""
+        trip.pickingStart = false
         withAnimation(Motion.motion(Motion.sheet, reduced: reduceMotion)) {
             searchMode = false
             stop = store.draft != nil || store.isActive ? .collapsed : .half
@@ -363,6 +427,15 @@ struct SpoofHome: View {
     }
 
     private func recenter() {
+        if store.draft != nil, let r = trip.route {
+            withAnimation(.smooth(duration: 0.9)) { position = .region(r.region) }
+            return
+        }
+        if store.draft == nil, let c = store.dot(at: Date()) {
+            following = true
+            withAnimation(.smooth(duration: 0.9)) { position = .region(Self.region(c.latitude, c.longitude)) }
+            return
+        }
         let target: (Double, Double)? = store.draft.map { ($0.lat, $0.lon) } ?? store.activeCoordinate.map { ($0.lat, $0.lon) }
         guard let t = target else { return }
         withAnimation(.smooth(duration: 0.9)) { position = .region(Self.region(t.0, t.1)) }
@@ -402,12 +475,17 @@ struct SpoofHome: View {
 /// Its own view, so a camera move redraws only this layer, never the sheet.
 struct SpoofMapLayer: View {
     @ObservedObject var store: SpoofStore
+    @ObservedObject var trip: SpoofTripModel
     @Binding var position: MapCameraPosition
     @Binding var dropID: Int
     let search: SpoofSearch
     let onTapMap: (Double, Double) -> Void
 
     @State private var camTick = 0
+    /// The moving dot and the two halves of its route, refreshed while a trip runs.
+    @State private var dot: CLLocationCoordinate2D?
+    @State private var done: MKPolyline?
+    @State private var rest: MKPolyline?
     @State private var dragTip: CGPoint?
     @State private var grab: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -419,8 +497,25 @@ struct SpoofMapLayer: View {
         MapReader { proxy in
             // Both marks are map annotations, so they stay glued to the map while it moves.
             Map(position: $position, interactionModes: [.pan, .zoom]) {
+                if let done {
+                    MapPolyline(done).stroke(accent.opacity(0.28), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                }
+                if let rest {
+                    MapPolyline(rest).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                }
+                if store.draft != nil, let r = trip.route {
+                    MapPolyline(r.polyline).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                }
+                if store.draft != nil, trip.mode != .stay, let s = trip.start {
+                    Annotation("", coordinate: s.coordinate, anchor: .center) {
+                        Circle().fill(Palette.bg).frame(width: 16, height: 16)
+                            .overlay(Circle().strokeBorder(Palette.text, lineWidth: 4))
+                            .allowsHitTesting(false)
+                    }
+                    .annotationTitles(.hidden)
+                }
                 if let a = store.activeCoordinate {
-                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: a.lat, longitude: a.lon), anchor: .center) {
+                    Annotation("", coordinate: dot ?? CLLocationCoordinate2D(latitude: a.lat, longitude: a.lon), anchor: .center) {
                         SpoofActiveMarker(health: store.health).allowsHitTesting(false)
                     }
                     .annotationTitles(.hidden)
@@ -435,6 +530,7 @@ struct SpoofMapLayer: View {
                     .annotationTitles(.hidden)
                 }
             }
+                .task(id: store.isActive ? store.track?.plan.plan_id : nil) { await play() }
                 .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .all))
                 .onMapCameraChange(frequency: .continuous) { _ in camTick &+= 1 }
                 .onMapCameraChange(frequency: .onEnd) { ctx in
@@ -450,6 +546,21 @@ struct SpoofMapLayer: View {
                 .overlay(alignment: .topLeading) { markers(proxy) }
                 // Named after the overlay, so the map and the markers share one coordinate space.
                 .coordinateSpace(.named(Self.space))
+        }
+    }
+
+    /// Moves the dot between polls: eight small steps a second, the route split once a second.
+    private func play() async {
+        guard store.isActive, store.track != nil else { dot = nil; done = nil; rest = nil; return }
+        var n = 0
+        while !Task.isCancelled {
+            let now = Date()
+            dot = store.dot(at: now)
+            if n % 8 == 0, let s = store.routeSplit(at: now) { done = s.done; rest = s.rest }
+            n += 1
+            let wait: UInt64 = store.tripArrived ? 2_000_000_000 : 125_000_000
+            try? await Task.sleep(nanoseconds: wait)
+            if store.tripArrived { n = 0 }
         }
     }
 

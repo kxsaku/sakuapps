@@ -43,6 +43,8 @@
 	<string>Save photos and videos from SakuTunnel to your library.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID unlocks SakuApps and confirms SakuLaunch sessions.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>SakuSpoof starts a simulated trip from where your iPhone is. Asked only when you plan one.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>SakuApps talks to your home server.</string>
 	<key>UIApplicationSceneManifest</key>

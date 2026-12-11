@@ -84,6 +84,10 @@ struct SpoofProvider: TimelineProvider {
             t = t.addingTimeInterval(step)
         }
         entries.append(entry.at(deadline))
+        if f.travelling, let a = f.arrival, a < deadline {               // a trip turns into a stay on arrival
+            entries.append(entry.at(a))
+            entries.sort { $0.date < $1.date }
+        }
         let next = min(deadline.addingTimeInterval(45), now.addingTimeInterval(15 * 60))
         return Timeline(entries: entries, policy: .after(next))
     }

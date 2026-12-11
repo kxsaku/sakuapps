@@ -13,6 +13,14 @@ spoof.favourites
 spoof.save
 spoof.info
 spoof.gate
+spoof.trip.plan
+spoof.trip.review
+spoof.trip.error
+spoof.trip.live
+spoof.trip.redlight
+spoof.trip.stale
+spoof.trip.arrived
+spoof.widgets.trip
 spoof.widgets
 spoof.widgets.lock
 lock
