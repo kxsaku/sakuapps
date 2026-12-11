@@ -139,10 +139,10 @@ struct SpoofWidgetFacts {
 
     /// Under "Real location": what ended last, if anything.
     var lastLine: String? {
-        if entry.clearing { return "Switching back now" }
+        if entry.clearing { return nil }
         if reachedLimit { return "Time limit reached: \(place)" }
         guard let s = status, !s.running, let p = s.place else { return nil }
-        if s.unconfirmed { return "May still show \(p)" }
+        if s.unconfirmed { return "May show \(p)" }
         if let e = s.local(s.ended, fetchedAt: fetched) {
             return "Last: \(p) · \(Self.clock(e))"
         }
@@ -340,7 +340,7 @@ private struct SWSmall: View {
                 Spacer(minLength: 4)
                 if let l = f.staleNote ?? f.lastLine {
                     Text(l).font(.system(size: 11)).foregroundStyle(f.staleNote != nil ? SWTheme.warn : SWTheme.text3)
-                        .lineLimit(1).truncationMode(.middle)
+                        .lineLimit(1).truncationMode(.tail)
                         .privacySensitive()
                 }
             }
@@ -434,9 +434,9 @@ private struct SWMedium: View {
             Spacer(minLength: 6)
             Rectangle().fill(SWTheme.line).frame(height: 1)
             HStack(spacing: 6) {
-                Text(f.lastLine ?? "Tap to choose a place to simulate.")
+                Text(f.entry.clearing ? "SakuSpoof" : f.lastLine ?? "Tap to choose a place to simulate.")
                     .font(.system(size: 12)).foregroundStyle(SWTheme.text3)
-                    .lineLimit(1).truncationMode(.middle)
+                    .lineLimit(1).truncationMode(.tail)
                     .privacySensitive()
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
@@ -458,10 +458,10 @@ private struct SWRectangular: View {
                 HStack(spacing: 4) {
                     Image(systemName: "location.fill").font(.system(size: 11, weight: .semibold))
                         .widgetAccentable()
-                    Text("Simulated").font(.system(size: 14, weight: .semibold)).widgetAccentable()
+                    Text("Simulated").font(.system(size: 14, weight: .semibold)).lineLimit(1).fixedSize().widgetAccentable()
                     Spacer(minLength: 2)
                     SWTimer(f: f, size: 14, weight: .semibold, color: .primary, alignment: .trailing)
-                        .frame(maxWidth: 70, alignment: .trailing)
+                        .frame(maxWidth: 62, alignment: .trailing)
                 }
                 Text(f.healthNote.map { "\($0.short) · \(f.place)" } ?? f.place)
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
@@ -479,7 +479,7 @@ private struct SWRectangular: View {
                         .font(.system(size: 14, weight: .semibold))
                 }
                 .widgetAccentable()
-                Text(f.staleNote ?? f.lastLine ?? "Not simulated")
+                Text(f.staleNote ?? f.lastLine ?? (f.entry.clearing ? "Talking to the phone" : "Not simulated"))
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
                     .privacySensitive()
             }
