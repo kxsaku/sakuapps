@@ -20,3 +20,4 @@
 - SakuSpoof: the eighth app, plus its home and lock screen widgets.
 - SakuSpoof trips: drive, bike or walk Apple's route at a believable speed, with a review before starting, a live map, and Add time.
 - SakuSpoof keeps a private activity log on your own server, so a trip or hold can be checked afterwards.
+- SakuSpoof: drive, bike and walk trips, an activity log, and a fix for the map freezing while a place is chosen.
