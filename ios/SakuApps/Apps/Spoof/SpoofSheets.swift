@@ -196,7 +196,6 @@ struct SpoofWidgetGallery: View {
         }
         medium(tripEntry("drive", t: 260))
         medium(tripEntry("bike", t: 420, health: "stale"))
-        medium(tripEntry("drive", t: 700))
         HStack(alignment: .center, spacing: Space.l) {
             lock(.accessoryCircular, tripEntry("drive", t: 260))
             lock(.accessoryRectangular, tripEntry("drive", t: 260))

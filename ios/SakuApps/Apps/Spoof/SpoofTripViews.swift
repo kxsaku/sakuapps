@@ -222,6 +222,13 @@ struct SpoofSpeedChart: View {
         return stride(from: 0, to: v.count, by: step).map { Sample(id: $0, minute: Double($0) / 60, mph: v[$0]) }
     }
 
+    /// Round minutes, none so close to the end that its label would be cut.
+    private var minuteMarks: [Double] {
+        let total = plan.duration_s / 60
+        let step = [1.0, 2, 5, 10, 15, 30, 60, 120].first { total / $0 <= 5 } ?? 120
+        return Array(stride(from: 0, through: total * 0.88, by: step))
+    }
+
     var body: some View {
         Chart(samples) { s in
             AreaMark(x: .value("Minute", s.minute), y: .value("mph", s.mph))
@@ -231,18 +238,19 @@ struct SpoofSpeedChart: View {
                 .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         }
         .chartXScale(domain: 0...max(plan.duration_s / 60, 0.5))
+        .chartYScale(domain: 0...max(10, plan.max_mph * 1.08))
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 4)) { v in
+            AxisMarks(values: minuteMarks) { v in
                 AxisValueLabel {
                     if let m = v.as(Double.self) { Text("\(Int(m)) min").font(.system(size: 10)).foregroundStyle(Palette.text3) }
                 }
             }
         }
         .chartYAxis {
-            AxisMarks(position: .trailing, values: .automatic(desiredCount: 2)) { v in
+            AxisMarks(position: .trailing, values: [0, plan.max_mph]) { v in
                 AxisGridLine().foregroundStyle(Palette.line)
                 AxisValueLabel {
-                    if let m = v.as(Double.self) { Text("\(Int(m))").font(.system(size: 10)).foregroundStyle(Palette.text3) }
+                    if let m = v.as(Double.self) { Text("\(Int(m.rounded()))").font(.system(size: 10)).foregroundStyle(Palette.text3) }
                 }
             }
         }

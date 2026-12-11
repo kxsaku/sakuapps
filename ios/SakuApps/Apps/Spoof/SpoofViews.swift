@@ -141,6 +141,11 @@ struct SpoofHome: View {
             following = true
             withAnimation(Motion.sheet) { stop = .collapsed }
         }
+        .onChange(of: store.track?.plan.plan_id) { _, id in
+            // Opened in the middle (or at the end) of a trip: go to where the dot is now.
+            guard id != nil, store.draft == nil, let c = store.dot(at: Date()) else { return }
+            position = .region(Self.region(c.latitude, c.longitude))
+        }
         .onChange(of: trip.route?.id) { _, id in
             guard id != nil, let r = trip.route else { return }
             withAnimation(.smooth(duration: 0.9)) { position = .region(r.region) }
@@ -486,6 +491,8 @@ struct SpoofMapLayer: View {
     @State private var dot: CLLocationCoordinate2D?
     @State private var done: MKPolyline?
     @State private var rest: MKPolyline?
+    /// The route being prepared. Kept here and set without animation: a line added inside one may never be drawn.
+    @State private var planned: MKPolyline?
     @State private var dragTip: CGPoint?
     @State private var grab: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -503,8 +510,8 @@ struct SpoofMapLayer: View {
                 if let rest {
                     MapPolyline(rest).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                 }
-                if store.draft != nil, let r = trip.route {
-                    MapPolyline(r.polyline).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                if let planned {
+                    MapPolyline(planned).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                 }
                 if store.draft != nil, trip.mode != .stay, let s = trip.start {
                     Annotation("", coordinate: s.coordinate, anchor: .center) {
@@ -530,6 +537,12 @@ struct SpoofMapLayer: View {
                     .annotationTitles(.hidden)
                 }
             }
+                .onChange(of: store.draft == nil ? nil : trip.route?.id, initial: true) { _, id in
+                    let line = id == nil ? nil : trip.route?.polyline
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { planned = line }
+                }
                 .task(id: store.isActive ? store.track?.plan.plan_id : nil) { await play() }
                 .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .all))
                 .onMapCameraChange(frequency: .continuous) { _ in camTick &+= 1 }
