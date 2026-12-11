@@ -12,6 +12,7 @@ import WidgetKit
 struct SakuAppsWidgets: WidgetBundle {
     var body: some Widget {
         LaunchWidget()
+        SpoofWidget()
     }
 }
 

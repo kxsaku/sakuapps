@@ -13,3 +13,7 @@
 - Native SakuLaunch Home Screen and Lock Screen widget.
 - SakuLearn CAPTCHA screen works with the new login protection.
 - Deck swipes: every swipe moves exactly one card from the card you are on (fixes stuck-on-SakuTunnel and jump-to-start); tiny swipes snap back.
+
+## Dec 11 2026
+- New app: SakuSpoof. A full-screen map sets where the iPhone says it is: drop or drag a pin, search, favourites, recents, a time limit with a live countdown, and one tap back to the real location.
+- SakuSpoof Home Screen and Lock Screen widgets, with a Real location button on the medium size.

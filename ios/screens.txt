@@ -1,4 +1,4 @@
-home home.cards home.icons home.deck home.deck.2 home.arrange home.inbox
+home home.cards home.icons home.deck home.deck.2 home.deck.8 home.arrange home.inbox
 lock
 time
 time.day
@@ -114,3 +114,17 @@ learn.know.course
 learn.autocomplete
 learn.testout
 learn.dash.forecast
+spoof
+spoof.home
+spoof.active
+spoof.stale
+spoof.setting
+spoof.error
+spoof.cleared
+spoof.replace
+spoof.search
+spoof.favourites
+spoof.save
+spoof.info
+spoof.gate
+spoof.widgets

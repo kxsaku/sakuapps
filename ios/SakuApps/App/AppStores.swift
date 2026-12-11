@@ -24,6 +24,7 @@ final class AppStores {
     lazy var books = BooksStore()
     lazy var clips = ClipsStore()
     lazy var learn = LearnStore()
+    lazy var spoof = SpoofStore()
 
     func store(for app: SakuApp) -> WarmableStore {
         switch app {
@@ -34,6 +35,7 @@ final class AppStores {
         case .books: return books
         case .clips: return clips
         case .learn: return learn
+        case .spoof: return spoof
         }
     }
 }

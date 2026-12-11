@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The apps SakuApps hosts. Each keeps its own accent hue (one job: "you can act here / selected").
 enum SakuApp: String, CaseIterable, Identifiable {
-    case time, launch, tunnel, music, books, clips, learn
+    case time, launch, tunnel, music, books, clips, learn, spoof
     var id: String { rawValue }
 
     var name: String {
@@ -14,6 +14,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .books: return "SakuBooks"
         case .clips: return "SakuClips"
         case .learn: return "SakuLearn"
+        case .spoof: return "SakuSpoof"
         }
     }
 
@@ -26,6 +27,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .books: return "Find, download and read books"
         case .clips: return "Clips pipeline, posting and stats"
         case .learn: return "Canvas courses, grades and inbox"
+        case .spoof: return "Set where your iPhone says it is"
         }
     }
 
@@ -38,6 +40,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .books: return Color(hex: 0xCD90E0)    // violet
         case .clips: return Color(hex: 0xFA934E)    // orange
         case .learn: return Color(hex: 0xAABBF5)    // periwinkle
+        case .spoof: return Color(hex: 0xF27A97)    // rose
         }
     }
 
@@ -53,6 +56,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .books: BooksRoot(goHome: goHome)
         case .clips: ClipsRoot(goHome: goHome)
         case .learn: LearnRoot(goHome: goHome)
+        case .spoof: SpoofRoot(goHome: goHome)
         }
     }
 }

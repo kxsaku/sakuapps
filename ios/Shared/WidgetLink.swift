@@ -125,3 +125,50 @@ struct WidgetStatus: Codable, Equatable {
     /// Running Claude sessions, newest first.
     var list: [Session] { sessions ?? (newest.map { [$0] } ?? []) }
 }
+
+// MARK: - SakuSpoof widget link
+
+/// The link between SakuSpoof (in the app) and its widget. Same App Group container as SakuLaunch, its own files
+/// (`spoof-link.json`, `spoof-rejected`, `spoof-clearing`), so neither app's link can touch the other's.
+extension WidgetLink {
+    /// WidgetKit kind of the SakuSpoof widget.
+    static let spoofKind = "SakuSpoofStatus"
+    /// Same origin as SpoofStore.origin.
+    static let spoofDefaultOrigin = "https://sakuspoof.saku.local:9581"
+
+    static func readSpoofLink() -> Link? {
+        guard let url = file("spoof-link.json"), let d = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Link.self, from: d)
+    }
+
+    @discardableResult
+    static func writeSpoofLink(_ link: Link) -> Bool {
+        guard let d = try? JSONEncoder().encode(link) else { return false }
+        return write(d, to: "spoof-link.json")
+    }
+
+    static func clearSpoofLink() {
+        for n in ["spoof-link.json", "spoof-rejected", "spoof-clearing"] {
+            if let u = file(n) { try? FileManager.default.removeItem(at: u) }
+        }
+    }
+
+    /// The widget got a 401 with the shared token: the app fetches a fresh one the next time SakuSpoof opens.
+    static func markSpoofRejected() { _ = write(Data("1".utf8), to: "spoof-rejected") }
+    static var spoofRejected: Bool { file("spoof-rejected").map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+    static func clearSpoofRejected() { if let u = file("spoof-rejected") { try? FileManager.default.removeItem(at: u) } }
+
+    /// The widget's Real location button was tapped and the server may still be talking to the phone. The widget
+    /// shows "Switching to real location" until the status says it is off, or this is older than `spoofClearingMax`.
+    static let spoofClearingMax: TimeInterval = 180
+    static func markSpoofClearing() {
+        _ = write(Data(String(Date().timeIntervalSince1970).utf8), to: "spoof-clearing")
+    }
+    static var spoofClearingSince: Date? {
+        guard let u = file("spoof-clearing"), let d = try? Data(contentsOf: u),
+              let s = String(data: d, encoding: .utf8), let t = Double(s) else { return nil }
+        let at = Date(timeIntervalSince1970: t)
+        return Date().timeIntervalSince(at) < spoofClearingMax ? at : nil
+    }
+    static func clearSpoofClearing() { if let u = file("spoof-clearing") { try? FileManager.default.removeItem(at: u) } }
+}
