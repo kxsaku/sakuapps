@@ -391,6 +391,7 @@ struct SpoofHome: View {
         }
         search.name(lat, lon) { label, sub in
             guard let d = store.draft, d.lat == lat, d.lon == lon else { return }
+            SpoofTelemetry.shared.log("action", ["what": "place", "how": "map", "place": SpoofTelemetry.name(label)])
             withAnimation(Motion.quick) { store.draft = SpoofDraft(lat: lat, lon: lon, label: label, subtitle: sub) }
         }
     }
@@ -408,6 +409,7 @@ struct SpoofHome: View {
 
     private func pick(_ d: SpoofDraft, minutes: Int?) {
         if trip.pickingStart { setStart(d.lat, d.lon, d.label); return }
+        SpoofTelemetry.shared.log("action", ["what": "place", "how": "list", "place": SpoofTelemetry.name(d.label)])
         searchFocused = false
         dropID += 1
         withAnimation(Motion.motion(Motion.sheet, reduced: reduceMotion)) {
@@ -499,20 +501,19 @@ struct SpoofMapLayer: View {
     @Environment(\.appAccent) private var accent
 
     private static let space = "spoofMap"
+    private static let noLine: MKPolyline = {
+        let c = [CLLocationCoordinate2D(latitude: -60, longitude: -140), CLLocationCoordinate2D(latitude: -60, longitude: -140.00001)]
+        return MKPolyline(coordinates: c, count: 2)
+    }()
 
     var body: some View {
         MapReader { proxy in
             // Both marks are map annotations, so they stay glued to the map while it moves.
             Map(position: $position, interactionModes: [.pan, .zoom]) {
-                if let done {
-                    MapPolyline(done).stroke(accent.opacity(0.28), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                }
-                if let rest {
-                    MapPolyline(rest).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                }
-                if let planned {
-                    MapPolyline(planned).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-                }
+                // Always part of the map (an empty one is a point in the ocean): a line inserted into a map that is
+                // already on screen is never drawn, one that only changes is.
+                MapPolyline((planned == nil ? done : nil) ?? Self.noLine).stroke(accent.opacity(0.28), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                MapPolyline(planned ?? rest ?? Self.noLine).stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
                 if store.draft != nil, trip.mode != .stay, let s = trip.start {
                     Annotation("", coordinate: s.coordinate, anchor: .center) {
                         Circle().fill(Palette.bg).frame(width: 16, height: 16)
@@ -557,8 +558,7 @@ struct SpoofMapLayer: View {
         }
     }
 
-    /// Draws the prepared route from start to destination. In steps, outside any animation: a line added to the map
-    /// once, together with the camera move, is never shown.
+    /// Draws the prepared route from start to destination. In steps, outside any animation.
     private func drawRoute() async {
         planned = nil
         guard store.draft != nil, let c = trip.route?.coords, c.count >= 2 else { return }
@@ -571,9 +571,6 @@ struct SpoofMapLayer: View {
             planned = MKPolyline(coordinates: Array(c.prefix(n)), count: min(n, c.count))
             try? await Task.sleep(nanoseconds: 30_000_000)
         }
-        // Once more after the camera has settled.
-        try? await Task.sleep(nanoseconds: 700_000_000)
-        if !Task.isCancelled { planned = MKPolyline(coordinates: c, count: c.count) }
     }
 
     /// Moves the dot between polls: eight small steps a second, the route split once a second.
@@ -637,7 +634,8 @@ struct SpoofMapLayer: View {
                 store.setProblem = nil
                 search.name(lat, lon) { label, sub in
                     guard let cur = store.draft, cur.lat == lat, cur.lon == lon else { return }
-                    withAnimation(Motion.quick) { store.draft = SpoofDraft(lat: lat, lon: lon, label: label, subtitle: sub) }
+                    SpoofTelemetry.shared.log("action", ["what": "place", "how": "map", "place": SpoofTelemetry.name(label)])
+            withAnimation(Motion.quick) { store.draft = SpoofDraft(lat: lat, lon: lon, label: label, subtitle: sub) }
                 }
             }
     }

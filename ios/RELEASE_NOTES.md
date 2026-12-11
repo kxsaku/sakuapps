@@ -19,3 +19,4 @@
 - SakuSpoof Home Screen and Lock Screen widgets, with a Real location button on the medium size.
 - SakuSpoof: the eighth app, plus its home and lock screen widgets.
 - SakuSpoof trips: drive, bike or walk Apple's route at a believable speed, with a review before starting, a live map, and Add time.
+- SakuSpoof keeps a private activity log on your own server, so a trip or hold can be checked afterwards.

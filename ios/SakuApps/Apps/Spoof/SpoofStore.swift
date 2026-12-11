@@ -71,6 +71,7 @@ final class SpoofStore: ObservableObject {
         }
         if status != nil || !places.favourites.isEmpty, Keychain.get(Self.pinKey) != nil { gate = .open }
         SpoofDemo.prepare(self)
+        SpoofTelemetry.shared.attach(self)
     }
 
     // MARK: derived state
@@ -147,7 +148,13 @@ final class SpoofStore: ObservableObject {
         guard track?.plan.plan_id != id, trackLoading != id else { return }
         trackLoading = id
         defer { trackLoading = nil }
-        if let p: SpoofTripPlan = try? await api.get("api/trip/\(id)"), status?.trip?.plan_id == id { track = SpoofTrack(p) }
+        do {
+            let p: SpoofTripPlan = try await api.get("api/trip/\(id)")
+            if status?.trip?.plan_id == id { track = SpoofTrack(p) }
+            if track == nil { SpoofTelemetry.shared.log("trip_route_fail", ["plan": id, "error": "the route has too few points"]) }
+        } catch {
+            SpoofTelemetry.shared.log("trip_route_fail", ["plan": id, "error": SpoofTelemetry.text(error)])
+        }
     }
 
     func startTrip(_ d: SpoofDraft, plan p: SpoofTripPlan) async {
@@ -158,9 +165,16 @@ final class SpoofStore: ObservableObject {
         withAnimation(Motion.standard) { action = .setting(label: "\(mode.title) to \(p.dest_label ?? d.label)", since: Date()) }
         defer { withAnimation(Motion.standard) { action = .idle } }
         struct Reply: Decodable { let now: SpoofStatus? }
+        let t0 = Date(), hold = trip.hold
+        func log(_ result: String, _ error: Error? = nil) {
+            SpoofTelemetry.shared.log("action", ["what": "trip_start", "plan": p.plan_id, "travel": mode.rawValue, "hold": hold,
+                                                 "result": result, "ms": Int(Date().timeIntervalSince(t0) * 1000),
+                                                 "error": error.map(SpoofTelemetry.text)])
+        }
         func done() { withAnimation(Motion.sheet) { draft = nil; trip.reset() } }
         do {
-            let (data, http) = try await api.raw("POST", "api/trip/start", json: ["plan_id": p.plan_id, "hold_minutes": trip.hold], timeout: 150)
+            let (data, http) = try await api.raw("POST", "api/trip/start", json: ["plan_id": p.plan_id, "hold_minutes": hold], timeout: 150)
+            log("HTTP \(http.statusCode)")
             if let s = (try? api.decodeJSON(data, as: Reply.self))?.now { apply(s, at: Date()) }
             done()
             if http.statusCode == 202 {
@@ -174,6 +188,7 @@ final class SpoofStore: ObservableObject {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             await refreshStatus()
+            log(status?.trip?.plan_id == p.plan_id ? "failed (but the trip is running)" : "failed", error)
             if isActive, status?.trip?.plan_id == p.plan_id { done() }          // the reply was lost, the trip is on
             else { withAnimation(Motion.standard) { trip.problem = error.localizedDescription } }
         }
@@ -189,7 +204,11 @@ final class SpoofStore: ObservableObject {
             await refreshStatus()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             toaster.show("Added \(SpoofDuration.label(m))", tone: .ok)
-        } catch { report(error) }
+            SpoofTelemetry.shared.log("action", ["what": "extend", "minutes": m, "result": "ok"])
+        } catch {
+            SpoofTelemetry.shared.log("action", ["what": "extend", "minutes": m, "result": "failed", "error": SpoofTelemetry.text(error)])
+            report(error)
+        }
     }
 
     /// After arriving: prepare the same trip the other way.
@@ -207,6 +226,7 @@ final class SpoofStore: ObservableObject {
     // MARK: sign-in
 
     func enter() async {
+        SpoofTelemetry.shared.opened()
         if gate == .open {
             if let t = lastRefresh, Date().timeIntervalSince(t) < 4 { return }
             await refreshOpen()
@@ -282,20 +302,26 @@ final class SpoofStore: ObservableObject {
     // MARK: status
 
     func refreshStatus() async {
+        let asked = Date()
         do {
             let (data, _) = try await api.raw("GET", Self.statusPath, timeout: 25)
             let s: SpoofStatus = try api.decodeJSON(data)
             api.remember(Self.statusPath, data: data)
-            apply(s, at: Date())
+            apply(s, at: Date(), asked: asked)
             if statusError != nil { statusError = nil }
         } catch is CancellationError {
         } catch {
+            SpoofTelemetry.shared.pollFailed(error)
             if case APIError.unauthorized = error { return }
             statusError = error.localizedDescription
         }
     }
 
-    private func apply(_ s: SpoofStatus, at: Date) {
+    private func apply(_ s: SpoofStatus, at: Date, asked: Date = .distantPast) {
+        let fake = dot(at: at)
+        if let t = tripClock(at: at), let st = s.trip?.t, s.trip?.plan_id == status?.trip?.plan_id, s.trip?.phase == "moving" {
+            SpoofTelemetry.shared.tripDrift(shown: t, server: st)
+        }
         let wasRunning = status?.running
         if wasRunning == true, !s.running, !s.unconfirmed, action != .idle || statusFresh {
             clearedNote = Self.reopenNote                 // ended by the limit, the widget or elsewhere
@@ -316,6 +342,7 @@ final class SpoofStore: ObservableObject {
         statusAt = at
         if !statusFresh { statusFresh = true }
         nudgeWidget()
+        SpoofTelemetry.shared.status(s, active: isActive, asked: asked, fake: dot(at: at) ?? fake)
         if s.trip?.plan_id != track?.plan.plan_id { Task { await loadTrack() } }
     }
 
@@ -338,10 +365,16 @@ final class SpoofStore: ObservableObject {
         withAnimation(Motion.standard) { action = .setting(label: label, since: Date()) }
         defer { withAnimation(Motion.standard) { action = .idle } }
         struct Reply: Decodable { let ok: Bool?; let error: String?; let now: SpoofStatus? }
+        let t0 = Date()
+        func log(_ result: String, _ error: Error? = nil) {
+            SpoofTelemetry.shared.log("action", ["what": "start", "place": SpoofTelemetry.name(d.label), "minutes": minutes, "result": result,
+                                                 "ms": Int(Date().timeIntervalSince(t0) * 1000), "error": error.map(SpoofTelemetry.text)])
+        }
         do {
             let body: [String: Any] = ["lat": d.lat, "lon": d.lon, "label": label, "subtitle": d.subtitle,
                                        "minutes": minutes, "mode": SpoofMode.stay.rawValue]
             let (data, http) = try await api.raw("POST", "api/set", json: body, timeout: 150)
+            log("HTTP \(http.statusCode)")
             let r = try? api.decodeJSON(data, as: Reply.self)
             if let s = r?.now { apply(s, at: Date()) }
             withAnimation(Motion.sheet) { draft = nil }
@@ -358,6 +391,7 @@ final class SpoofStore: ObservableObject {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             await refreshStatus()
+            log(isActive ? "failed (a location is running)" : "failed", error)
             // The reply can be lost (app left, network blip) while the server carried on: trust the status.
             if isActive, let la = status?.lat, let lo = status?.lon, abs(la - d.lat) < 1e-4, abs(lo - d.lon) < 1e-4 {
                 withAnimation(Motion.sheet) { draft = nil }
@@ -374,10 +408,17 @@ final class SpoofStore: ObservableObject {
         withAnimation(Motion.standard) { action = .clearing(since: Date()) }
         defer { withAnimation(Motion.standard) { action = .idle } }
         struct Reply: Decodable { let ok: Bool?; let cleared: Bool?; let note: String? }
+        SpoofTelemetry.shared.stopFixes()
+        let t0 = Date()
+        func log(_ result: String, _ error: Error? = nil) {
+            SpoofTelemetry.shared.log("action", ["what": "real_location", "result": result, "ms": Int(Date().timeIntervalSince(t0) * 1000),
+                                                 "error": error.map(SpoofTelemetry.text)])
+        }
         do {
             let (data, _) = try await api.raw("POST", "api/clear", json: [String: Any](), timeout: 150)
             let r = try? api.decodeJSON(data, as: Reply.self)
             WidgetLink.clearSpoofClearing()
+            log(r?.cleared == true ? "confirmed" : "not confirmed")
             await refreshStatus()
             // "ok" only means the server stopped; "cleared" means the phone confirmed it.
             if r?.cleared == true {
@@ -393,6 +434,7 @@ final class SpoofStore: ObservableObject {
         } catch is CancellationError {
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
+            log("failed", error)
             var message = error.localizedDescription
             if case APIError.server(502, _) = error {
                 message = "Your iPhone did not answer. Unlock it on Wi-Fi with Tailscale on, then try again. Restarting it always clears the location."

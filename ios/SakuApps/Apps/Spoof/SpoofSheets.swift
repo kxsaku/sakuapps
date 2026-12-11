@@ -24,6 +24,8 @@ struct SpoofInfoSheet: View {
                       "Drive, Bike and Walk follow Apple's route at a believable speed, waiting at lights and stop signs. If the phone stops taking it on the way, the dot may show your real location, then resumes where the trip should be by then. Trips only work in Southern California.")
                 point("Alerts",
                       "You get a notification five minutes before the limit, when it ends on its own, and when it stops holding.")
+                point("Activity log",
+                      "SakuSpoof keeps a private activity log on your own server. Your iPhone's position is logged only while a location is simulated; if the phone drops it, that can be where you really are.")
                 point("App installs",
                       "While an app installs on your iPhone, the simulated location pauses and carries on afterwards.")
             }

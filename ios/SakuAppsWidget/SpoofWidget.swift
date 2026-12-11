@@ -132,9 +132,9 @@ enum SpoofFeed {
 
     /// The Real location button. Returns when the server answered or after `timeout` (the server keeps going
     /// either way; the widget shows "Switching" until the status says it is off).
-    static func clear(timeout: TimeInterval = 25) async -> Bool {
+    static func clear(timeout: TimeInterval = 25) async -> (ok: Bool, result: String) {
         guard let link = WidgetLink.readSpoofLink(), !link.token.isEmpty,
-              let url = URL(string: link.origin + "/api/clear") else { return false }
+              let url = URL(string: link.origin + "/api/clear") else { return (false, "not linked") }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -144,17 +144,22 @@ enum SpoofFeed {
         req.httpBody = Data("{}".utf8)
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
-        guard let (data, resp) = try? await session.data(for: req), let http = resp as? HTTPURLResponse else { return false }
+        let data: Data, resp: URLResponse
+        do { (data, resp) = try await session.data(for: req) }
+        catch { return (false, "no reply (\((error as NSError).domain) \((error as NSError).code))") }
+        guard let http = resp as? HTTPURLResponse else { return (false, "no reply") }
+        var result = "HTTP \(http.statusCode)"
         if http.statusCode == 401 || http.statusCode == 403 { WidgetLink.markSpoofRejected() }
         let ok = (200..<300).contains(http.statusCode)
         if ok {
             // A 200 only says the server stopped; `cleared` says the phone confirmed. The status fetched next shows which.
             struct Reply: Decodable { let cleared: Bool? }
             let confirmed = (try? JSONDecoder().decode(Reply.self, from: data))?.cleared == true
+            result += confirmed ? ", confirmed" : ", not confirmed"
             if confirmed, let s = try? await fetch(origin: link.origin, token: link.token) { WidgetLink.confirmSpoofEnd(s.ended) }
             WidgetLink.clearSpoofClearing()
         }
-        return ok
+        return (ok, result)
     }
 
     private static func fetch(origin: String, token: String) async throws -> SpoofStatus {
@@ -208,7 +213,11 @@ struct SpoofClearIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         WidgetLink.markSpoofClearing()
-        _ = await SpoofFeed.clear()
+        let t0 = Date()
+        WidgetLink.addSpoofEvent(["at": t0.timeIntervalSince1970, "what": "real_location_tap"])
+        let r = await SpoofFeed.clear()
+        WidgetLink.addSpoofEvent(["at": Date().timeIntervalSince1970, "what": "real_location_result", "ok": r.ok,
+                                  "result": r.result, "ms": Int(Date().timeIntervalSince(t0) * 1000)])
         return .result()
     }
 }

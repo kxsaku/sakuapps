@@ -180,5 +180,20 @@ extension WidgetLink {
         if !write(Data(String(ended).utf8), to: "spoof-confirmed") { UserDefaults.standard.set(ended, forKey: "spoof.confirmed") }
     }
 
+    // The widget's side of the activity log: one JSON object per line, taken by the app the next time it opens.
+    static func addSpoofEvent(_ e: [String: Any]) {
+        guard let url = file("spoof-events.jsonl"), var d = try? JSONSerialization.data(withJSONObject: e) else { return }
+        var all = (try? Data(contentsOf: url)) ?? Data()
+        if all.count > 50_000 { all = Data() }
+        d.append(10)
+        _ = write(all + d, to: "spoof-events.jsonl")
+    }
+
+    static func takeSpoofEvents() -> [[String: Any]] {
+        guard let url = file("spoof-events.jsonl"), let d = try? Data(contentsOf: url) else { return [] }
+        try? FileManager.default.removeItem(at: url)
+        return d.split(separator: 10).compactMap { (try? JSONSerialization.jsonObject(with: Data($0))) as? [String: Any] }
+    }
+
     static func clearSpoofClearing() { if let u = file("spoof-clearing") { try? FileManager.default.removeItem(at: u) } }
 }

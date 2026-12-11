@@ -239,6 +239,7 @@ final class SpoofTripModel: ObservableObject {
                 case .success(let c): start = SpoofTripStart(lat: c.latitude, lon: c.longitude, label: "Where your iPhone is", kind: .here)
                 case .failure(let e):
                     start = nil; busy = nil
+                    SpoofTelemetry.shared.log("route", ["travel": mode.rawValue, "result": "no start", "error": e.message])
                     problem = e.message
                     return
                 }
@@ -253,6 +254,8 @@ final class SpoofTripModel: ObservableObject {
             if Demo.isOn, Demo.screen == "spoof.trip.review" || Demo.screen == "spoof.trip.error" { await review(d, store: store) }
         } catch {
             if Task.isCancelled { return }
+            SpoofTelemetry.shared.log("route", ["travel": mode.rawValue, "result": "failed", "from": "\(s.kind)",
+                                                "error": (error as? SpoofTripError)?.message ?? SpoofTelemetry.text(error)])
             withAnimation(Motion.standard) {
                 busy = nil
                 problem = (error as? SpoofTripError)?.message ?? "Apple Maps found no \(mode.noun) route to this place."
@@ -269,13 +272,21 @@ final class SpoofTripModel: ObservableObject {
         let dest = d.label.isEmpty ? d.coordText : d.label
         let body: [String: Any] = ["mode": mode.rawValue, "shape": r.coords.map { [$0.latitude, $0.longitude] },
                                    "apple_eta_s": r.eta, "start_label": s.label, "dest_label": dest]
-        let asked = r.id
+        let asked = r.id, t0 = Date(), travel = mode.rawValue
+        func log(_ result: String, plan: String? = nil, seconds: Double? = nil, error: Error? = nil) {
+            SpoofTelemetry.shared.log("action", ["what": "trip_plan", "travel": travel, "place": SpoofTelemetry.name(d.label),
+                                                 "from": "\(s.kind)", "apple_eta_s": r.eta, "points": r.coords.count, "plan": plan,
+                                                 "planned_s": seconds, "result": result,
+                                                 "ms": Int(Date().timeIntervalSince(t0) * 1000), "error": error.map(SpoofTelemetry.text)])
+        }
         do {
             let p: SpoofTripPlan = try await store.api.send("POST", "api/trip/plan", json: body, timeout: 120)
+            log("ok", plan: p.plan_id, seconds: p.duration_s)
             guard route?.id == asked else { return }              // the place or mode changed meanwhile
             withAnimation(Motion.sheet) { plan = p }
         } catch is CancellationError {
         } catch {
+            log("failed", error: error)
             guard route?.id == asked else { return }
             withAnimation(Motion.standard) { problem = error.localizedDescription }
         }
@@ -295,7 +306,7 @@ final class SpoofTripModel: ObservableObject {
         req.destination = MKMapItem(placemark: MKPlacemark(coordinate: b))
         req.departureDate = Date()
         req.requestsAlternateRoutes = false
-        let want: MKDirectionsTransportType
+        let want: MKDirectionsTransportType              // raw values: 1 driving, 2 walking, 4 transit
         switch mode {
         case .walk: want = .walking
         case .bike:
@@ -307,6 +318,8 @@ final class SpoofTripModel: ObservableObject {
         guard let r = try await MKDirections(request: req).calculate().routes.first else {
             throw SpoofTripError(message: "Apple Maps found no \(mode.noun) route to this place.")
         }
+        SpoofTelemetry.shared.log("route", ["travel": mode.rawValue, "requested": Int(want.rawValue), "returned": Int(r.transportType.rawValue),
+                                            "eta_s": r.expectedTravelTime, "metres": r.distance, "points": r.polyline.pointCount])
         // Apple can quietly answer a cycling request with a driving route: never pass that off as a ride.
         if !r.transportType.contains(want) || (mode == .bike && r.distance / max(1, r.expectedTravelTime) > 11) {
             throw SpoofTripError(message: "Apple Maps has no \(mode.noun) route here. It only offered another way to travel.")
