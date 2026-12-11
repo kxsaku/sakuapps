@@ -134,6 +134,7 @@ struct SpoofWidgetGallery: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xl) {
+                    if Demo.screen != "spoof.widgets.lock" {
                     SectionLabel(text: "Home Screen")
                     HStack(alignment: .top, spacing: Space.l) {
                         small(.sample())
@@ -142,6 +143,7 @@ struct SpoofWidgetGallery: View {
                     medium(.sample())
                     medium(.sample(minutesLeft: nil))
                     medium(.sample(minutesLeft: 94, total: 120, place: "Shibuya Crossing", health: "stale"))
+                    }
                     HStack(alignment: .top, spacing: Space.l) {
                         small(unconfirmed)
                         small(clearing)

@@ -205,9 +205,11 @@ struct SpoofStatusCard: View {
                     Button("OK") { withAnimation(Motion.standard) { store.clearedNote = nil } }
                         .buttonStyle(SecondaryButtonStyle(compact: true))
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .transition(.opacity)
             } else if store.status?.install_running == true {
                 Banner(tone: .warn, text: "An app is installing on your iPhone. Starting now waits for it to finish.")
+                    .fixedSize(horizontal: false, vertical: true)
                     .transition(.opacity)
             }
         }
@@ -462,7 +464,7 @@ struct SpoofDraftCard: View {
             }
 
             if let p = store.setProblem {
-                Banner(tone: .bad, text: p).transition(.opacity)
+                Banner(tone: .bad, text: p).fixedSize(horizontal: false, vertical: true).transition(.opacity)
             }
 
             Button(action: start) {

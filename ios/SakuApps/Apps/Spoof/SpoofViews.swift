@@ -10,7 +10,7 @@ struct SpoofRoot: View {
 
     var body: some View {
         Group {
-            if Demo.isOn, Demo.screen == "spoof.widgets" {
+            if Demo.isOn, Demo.screen?.hasPrefix("spoof.widgets") == true {
                 SpoofWidgetGallery(goHome: goHome)
             } else if store.gate == .open {
                 SpoofHome(store: store, goHome: goHome)
@@ -133,9 +133,15 @@ struct SpoofHome: View {
                 withAnimation(Motion.sheet) { stop = .collapsed }
             }
         }
+        .onChange(of: store.places.recents.first?.id) { old, new in
+            // First run on this phone: no remembered map yet, so start at the latest place.
+            guard old == nil, new != nil, store.draft == nil, !store.isActive,
+                  Demo.isOn || UserDefaults.standard.array(forKey: "spoof.mapCenter") == nil else { return }
+            position = SpoofHome.initialPosition(store)
+        }
         .sheet(isPresented: $showInfo) { SpoofInfoSheet() }
         .sheet(isPresented: $showManage) { SpoofManageSheet(store: store) }
-        .confirmationDialog("Replace the simulated location?", isPresented: $confirmReplace, titleVisibility: .visible) {
+        .alert("Replace the simulated location?", isPresented: $confirmReplace) {
             Button("Replace") { startNow() }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -150,7 +156,7 @@ struct SpoofHome: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Saved places start with one tap, with the time limit you have picked.")
+            Text("Keeps this place and the time limit you picked.")
         }
         .onAppear(perform: demoSetup)
     }
@@ -174,7 +180,9 @@ struct SpoofHome: View {
             .accessibilityLabel("Back to all apps")
             Spacer()
             floatingIcon("info", label: "How SakuSpoof works") { showInfo = true }
-            floatingIcon("scope", label: "Show the place on the map") { recenter() }
+            if store.draft != nil || store.isActive {
+                floatingIcon("scope", label: "Show the place on the map") { recenter() }.transition(.opacity)
+            }
         }
         .padding(.horizontal, Space.l)
         .padding(.top, Space.xs)
@@ -213,6 +221,9 @@ struct SpoofHome: View {
                     .padding(.horizontal, Space.l)
                     .padding(.top, Space.s)
                     .padding(.bottom, hidden + Space.xxl)
+                    // Tucked away: nothing half-cut peeks out under the header.
+                    .opacity(stop == .collapsed && dragY >= -4 ? 0 : 1)
+                    .animation(Motion.quick, value: stop == .collapsed && dragY >= -4)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
@@ -221,7 +232,7 @@ struct SpoofHome: View {
         .frame(height: fullH, alignment: .top)
         .background(alignment: .top) {
             UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous)
-                .fill(Palette.bg.opacity(0.97))
+                .fill(Palette.bg)
                 .overlay(alignment: .top) {
                     UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous)
                         .strokeBorder(Palette.lineStrong.opacity(0.7), lineWidth: 1)
@@ -249,7 +260,7 @@ struct SpoofHome: View {
 
             SpoofSearchField(search: search, focused: $searchFocused, active: searchMode) { endSearch() }
 
-            if let d = store.draft, !searchMode {
+            if let d = store.draft, !searchMode, !isSetting {
                 SpoofDraftCard(store: store, draft: d,
                                start: { requestStart() },
                                save: { saveName = d.label; saving = true },
@@ -264,6 +275,9 @@ struct SpoofHome: View {
         .animation(Motion.motion(Motion.standard, reduced: reduceMotion), value: store.draft == nil)
         .animation(Motion.motion(Motion.standard, reduced: reduceMotion), value: searchMode)
     }
+
+    /// While a place is being sent, the status card alone tells the story.
+    private var isSetting: Bool { if case .setting = store.action { return true }; return false }
 
     private func rubber(_ y: CGFloat, visible: CGFloat, heights: [SpoofStop: CGFloat]) -> CGFloat {
         let maxH = heights[.full] ?? visible, minH = heights[.collapsed] ?? visible
@@ -403,8 +417,25 @@ struct SpoofMapLayer: View {
 
     var body: some View {
         MapReader { proxy in
-            Map(position: $position, interactionModes: [.pan, .zoom])
-                .mapStyle(.standard(elevation: .flat, pointsOfInterest: .all))
+            // Both marks are map annotations, so they stay glued to the map while it moves.
+            Map(position: $position, interactionModes: [.pan, .zoom]) {
+                if let a = store.activeCoordinate {
+                    Annotation("", coordinate: CLLocationCoordinate2D(latitude: a.lat, longitude: a.lon), anchor: .center) {
+                        SpoofActiveMarker(health: store.health).allowsHitTesting(false)
+                    }
+                    .annotationTitles(.hidden)
+                }
+                if let d = store.draft {
+                    Annotation("", coordinate: d.coordinate, anchor: UnitPoint(x: 0.5, y: SpoofPin.tipY / SpoofPin.height)) {
+                        SpoofPin(lifted: dragTip != nil, drops: true)
+                            .id(dropID)
+                            .opacity(dragTip == nil ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
+                    .annotationTitles(.hidden)
+                }
+            }
+                .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .all))
                 .onMapCameraChange(frequency: .continuous) { _ in camTick &+= 1 }
                 .onMapCameraChange(frequency: .onEnd) { ctx in
                     search.bias(to: ctx.region)
@@ -425,26 +456,24 @@ struct SpoofMapLayer: View {
     @ViewBuilder private func markers(_ proxy: MapProxy) -> some View {
         let _ = camTick
         ZStack(alignment: .topLeading) {
-            if let a = store.activeCoordinate,
-               let p = proxy.convert(CLLocationCoordinate2D(latitude: a.lat, longitude: a.lon), to: .named(Self.space)) {
-                SpoofActiveMarker(health: store.health)
-                    .offset(x: p.x - SpoofActiveMarker.size / 2, y: p.y - SpoofActiveMarker.size / 2)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
             if let d = store.draft,
                let p = dragTip ?? proxy.convert(d.coordinate, to: .named(Self.space)) {
-                SpoofPin(lifted: dragTip != nil)
-                    .id(dropID)
+                // The finger target over the pin annotation; it draws the pin itself only while dragged.
+                SpoofPin(lifted: true)
+                    .opacity(dragTip == nil ? 0.011 : 1)
                     .offset(x: p.x - SpoofPin.width / 2, y: p.y - SpoofPin.tipY)
                     .gesture(pinDrag(proxy, from: p))
-                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: -22)),
-                                            removal: .opacity.combined(with: .scale(scale: 0.6, anchor: .bottom))))
                     .accessibilityLabel("Place pin. Drag to move it.")
             }
         }
-        .animation(Motion.motion(Motion.pressUp, reduced: reduceMotion), value: dropID)
-        .animation(Motion.motion(Motion.standard, reduced: reduceMotion), value: store.activeCoordinate == nil)
+        // The map may not know its own geometry yet when a place first appears: look again for a moment.
+        .task(id: dropID) {
+            for _ in 0..<15 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                if Task.isCancelled { return }
+                camTick &+= 1
+            }
+        }
     }
 
     private func pinDrag(_ proxy: MapProxy, from tip: CGPoint) -> some Gesture {
@@ -456,7 +485,7 @@ struct SpoofMapLayer: View {
                 }
                 // The tip sits a little above the finger, so you can see where it lands.
                 let t = CGPoint(x: v.location.x + grab.width, y: v.location.y + grab.height)
-                withAnimation(nil) { dragTip = t }
+                dragTip = t
                 if let c = proxy.convert(t, from: .named(Self.space)), var d = store.draft {
                     d.lat = c.latitude; d.lon = c.longitude; d.resolving = true
                     store.draft = d
@@ -479,7 +508,12 @@ struct SpoofMapLayer: View {
 /// The place being prepared: a light pin with an accent core. Lifts while dragged; its ground mark stays put.
 struct SpoofPin: View {
     let lifted: Bool
+    /// Falls into place when it first appears.
+    var drops = false
+    @State private var landed = false
     @Environment(\.appAccent) private var accent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let height: CGFloat = tipY + 4
     static let head: CGFloat = 30
     static let width: CGFloat = 44
     /// From the view's top to the tip (the coordinate).
@@ -504,7 +538,11 @@ struct SpoofPin: View {
             .offset(y: Self.tipY - Self.head / 2 - Self.head / 2 * 1.4142 - (lifted ? 12 : 0))
             .scaleEffect(lifted ? 1.08 : 1, anchor: .bottom)
         }
-        .frame(width: Self.width, height: Self.tipY + 4, alignment: .top)
+        .offset(y: drops && !landed && !reduceMotion ? -26 : 0)
+        .opacity(drops && !landed ? 0 : 1)
+        .animation(Motion.motion(Motion.pressUp, reduced: reduceMotion), value: lifted)
+        .onAppear { withAnimation(Motion.motion(Motion.pressUp, reduced: reduceMotion)) { landed = true } }
+        .frame(width: Self.width, height: Self.height, alignment: .top)
         .contentShape(Rectangle())
     }
 }
