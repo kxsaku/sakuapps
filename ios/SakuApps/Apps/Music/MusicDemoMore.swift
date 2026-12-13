@@ -97,6 +97,8 @@ enum MusicDemoMore {
             ]
             return (200, ["id": "demo0lantern", "name": "Coastal Drive", "image": "\(art)/4", "total": 5, "truncated": false,
                           "inLibrary": 3, "toDownload": 2, "tracks": pv] as [String: Any])
+        case ("POST", "/api/plex/playlists/from-album"):
+            return (200, ["ok": true, "existing": false, "playlist": "Demo album", "queued": 0, "total": 10, "alreadyOwned": 10] as [String: Any])
         case ("POST", "/api/plex/playlists/sync-spotify"):
             return (200, ["playlist": "Coastal Drive", "queued": 2, "total": 5, "alreadyOwned": 3] as [String: Any])
         case ("GET", "/api/trackers"): return (200, trackers)

@@ -91,6 +91,7 @@ music.tracker.activity
 music.tracker.settings
 music.track
 music.explore.genre
+music.album
 clips.studio
 clips.studio.project
 clips.review

@@ -52,6 +52,29 @@ extension MusicStore {
         } catch { toaster.show("Failed to create playlist", tone: .bad); return false }
     }
 
+    /// Make a Plex playlist from an album (album order). Owned songs go in now; missing ones download
+    /// and join as they land. Returns the playlist's key when it exists already, or nil while it is being built.
+    struct AlbumPlaylistResult: Decodable { let playlist: String?; let plexKey: String?; let queued: Int?; let existing: Bool?; let alreadyOwned: Int? }
+    func playlistFromAlbum(_ a: MAlbum, name: String) async -> AlbumPlaylistResult? {
+        do {
+            let r: AlbumPlaylistResult = try await api.send("POST", "api/plex/playlists/from-album",
+                                                            json: ["albumId": a.id, "name": name] as [String: Any], timeout: 60)
+            let pl = r.playlist ?? name
+            if r.existing == true {
+                toaster.show("\u{201C}\(pl)\u{201D} is already a playlist", tone: .ok)
+            } else if let q = r.queued, q > 0 {
+                toaster.show("Playlist \u{201C}\(pl)\u{201D} made; \(q) song\(q == 1 ? "" : "s") join\(q == 1 ? "s" : "") as \(q == 1 ? "it downloads" : "they download")", tone: .ok, seconds: 4)
+                (a.tracks?.items ?? []).filter { state($0) == .available }.forEach { requested.insert($0.id) }
+                await loadQueue()
+            } else {
+                toaster.show("Playlist \u{201C}\(pl)\u{201D} is in Plexamp", tone: .ok)
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)   // the server builds it in the background
+            await loadPlaylists()
+            return r
+        } catch { report(error); return nil }
+    }
+
     @discardableResult
     func deletePlaylist(_ key: String) async -> Bool {
         do {

@@ -103,6 +103,7 @@ struct MusicTabs: View {
             guard Demo.isOn, let s = Demo.screen else { return }
             switch s {
             case "music.explore", "music.explore.genre": tab = .explore
+            case "music.album": open(.explore, [.album("dz_album_71")])
             case "music.downloads": tab = .downloads
             case "music.health", "music.review", "music.dupes": open(.library, [.health])
             case "music.library", "music.library.tracks", "music.library.album": tab = .library
@@ -884,6 +885,10 @@ struct AlbumPage: View {
     @State private var error: String?
     @State private var confirm = false
     @State private var queuing = false
+    @State private var askName = false
+    @State private var plName = ""
+    @State private var making = false
+    @Environment(\.musicNavigate) private var navigate
 
     init(store: MusicStore, albumId: String) {
         self.store = store
@@ -918,6 +923,20 @@ struct AlbumPage: View {
                         }
                         .buttonStyle(PrimaryButtonStyle())
                         .disabled(missing == 0 || queuing)
+                        Button {
+                            plName = a.name ?? ""
+                            askName = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                if making { ProgressView().tint(Palette.text) }
+                                else { Image(systemName: "music.note.list") }
+                                Text("Make playlist in Plexamp")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(making || tracks.isEmpty)
+                        .accessibilityIdentifier("music.album.makePlaylist")
                     }
                     .padding(.horizontal, Space.l)
                     VStack(spacing: 0) {
@@ -931,6 +950,14 @@ struct AlbumPage: View {
                             Task { await store.downloadAlbum(a); queuing = false }
                         }
                     } message: { Text("They go into the download queue and land in your library as they finish.") }
+                    .alert("Make playlist", isPresented: $askName) {
+                        TextField("Name", text: $plName)
+                        Button("Make playlist") { makePlaylist(a) }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(missing == 0 ? "All \(tracks.count) songs, in album order."
+                             : "The \(tracks.count - missing) you have go in now. The other \(missing) download first and join as they land.")
+                    }
                 } else if let error {
                     Banner(tone: .bad, text: error).padding(.horizontal, Space.l)
                 } else {
@@ -950,6 +977,19 @@ struct AlbumPage: View {
             }
             catch is CancellationError {}
             catch let e { if album == nil { error = e.localizedDescription } }
+        }
+    }
+
+    private func makePlaylist(_ a: MAlbum) {
+        let name = plName.trimmingCharacters(in: .whitespaces).isEmpty ? (a.name ?? "Album") : plName.trimmingCharacters(in: .whitespaces)
+        making = true
+        Task {
+            let r = await store.playlistFromAlbum(a, name: name)
+            making = false
+            guard let r else { return }
+            let key = r.plexKey ?? store.playlists.filter { $0.title == (r.playlist ?? name) }
+                .max(by: { (Int($0.key) ?? 0) < (Int($1.key) ?? 0) })?.key
+            if let key { navigate(.playlist(key)) }
         }
     }
 }
