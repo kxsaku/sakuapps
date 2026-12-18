@@ -22,7 +22,7 @@ final class WolStore: ObservableObject {
     let toaster = Toaster()
 
     enum Gate: Equatable {
-        case checking, enterPin, createPin, open, unreachable(String)
+        case checking, enterPin, createPin, setupCode, open, unreachable(String)
         var needsRetry: Bool { switch self { case .checking, .unreachable: return true; default: return false } }
     }
 
@@ -253,15 +253,47 @@ final class WolStore: ObservableObject {
         WolTelemetry.shared.log("auth", ["result": "signed in again"])
     }
 
+    /// The PIN chosen on the create screen, kept only until the server's setup code is entered.
+    private var pendingPin: String?
+
     func submitPin(_ pin: String, creating: Bool) async -> String? {
         do {
             let (data, http) = try await call("POST", creating ? "api/auth/set-pin" : "api/auth/login", json: ["pin": pin],
                                               timeout: 15, retryAuth: false)
             if http.statusCode == 401 { return "Wrong PIN" }
+            // First PIN: the server sends a setup code to this phone so nobody else on the network can pick the PIN.
+            if creating, http.statusCode == 403, Self.errorCode(data) == "setup_code_required" {
+                pendingPin = pin
+                WolTelemetry.shared.log("auth", ["result": "setup code requested"])
+                withAnimation(Motion.standard) { gate = .setupCode }
+                return nil
+            }
             guard (200..<300).contains(http.statusCode) else { return Self.message(data) ?? "Error \(http.statusCode)" }
             Keychain.set(pin, for: Self.pinKey)
             await opened()
             return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func submitSetupCode(_ code: String) async -> String? {
+        guard let pin = pendingPin else { gate = .createPin; return "Choose your PIN again" }
+        do {
+            let (data, http) = try await call("POST", "api/auth/set-pin", json: ["pin": pin, "setup_code": code],
+                                              timeout: 15, retryAuth: false)
+            if (200..<300).contains(http.statusCode) {
+                pendingPin = nil
+                Keychain.set(pin, for: Self.pinKey)
+                WolTelemetry.shared.log("auth", ["result": "pin set with setup code"])
+                await opened()
+                return nil
+            }
+            switch Self.errorCode(data) {
+            case "bad_setup_code": return "That code is wrong"
+            case "setup_code_required": return "That code expired. A new one was sent."
+            default: return Self.message(data) ?? "Error \(http.statusCode)"
+            }
         } catch {
             return error.localizedDescription
         }
@@ -538,7 +570,7 @@ final class WolStore: ObservableObject {
         if action.destructive, h.power == .off { toaster.show("\(h.name) is already off"); return }
         let label = delay.map { "\(action.title) \(h.name) in \(WolFormat.duration(Double($0)) ?? "")" } ?? "\(action.title) \(h.name)"
         let intent = WolIntent(id: UUID().uuidString.lowercased(), kind: "host", target: h.id, hosts: [h.id], action: action.rawValue,
-                               delay_s: delay, confirm: confirm, label: label, requestedAt: Date())
+                               delay_s: delay, confirm: confirm, label: label, requestedAt: Date(), dryRun: dryRun)
         WolTelemetry.shared.log("action_tap", ["request_id": intent.id, "host": h.id, "action": action.rawValue,
                                                "delay_s": delay, "reach": reach.key, "protected": h.protected])
         // SakuWoL is down: a wake can still go out through the Pi.
@@ -553,11 +585,13 @@ final class WolStore: ObservableObject {
         let intent = WolIntent(id: UUID().uuidString.lowercased(), kind: "group", target: "group", hosts: ids, action: action,
                                delay_s: nil, confirm: confirm,
                                label: action == "wake" ? "Wake \(ids.count) machines" : "Shut down \(ids.count) machines",
-                               requestedAt: Date())
+                               requestedAt: Date(), dryRun: dryRun)
         WolTelemetry.shared.log("action_tap", ["request_id": intent.id, "group": ids.joined(separator: ","), "action": action, "reach": reach.key])
         if action == "wake", reach == .relay || reach.key == "server_down", relay != nil {
             var sent = 0
-            for id in ids { if let h = host(id), relayCanWake(h), await wakeViaRelay(h, rid: intent.id, quiet: true) { sent += 1 } }
+            // One request id per machine: the relay answers a repeated id with the first reply, so a shared id would
+            // wake only the first machine.
+            for id in ids { if let h = host(id), relayCanWake(h), await wakeViaRelay(h, rid: "\(intent.id)-\(id)", quiet: true) { sent += 1 } }
             if sent > 0 { toaster.show("Wake sent to \(sent) through the Pi", tone: .warn); return nil }
         }
         return await submit(intent)
@@ -566,7 +600,7 @@ final class WolStore: ObservableObject {
     func vmPower(_ vm: WolVM, _ action: String, confirm: String?) async {
         let word = action == "start" ? "Start" : action == "save" ? "Save" : "Shut down"
         let intent = WolIntent(id: UUID().uuidString.lowercased(), kind: "vm", target: vm.name, hosts: [], action: action, delay_s: nil,
-                               confirm: confirm, label: "\(word) \(vm.name)", requestedAt: Date())
+                               confirm: confirm, label: "\(word) \(vm.name)", requestedAt: Date(), dryRun: dryRun)
         WolTelemetry.shared.log("action_tap", ["request_id": intent.id, "vm": vm.name, "action": action, "reach": reach.key])
         await submit(intent)
     }
@@ -607,10 +641,13 @@ final class WolStore: ObservableObject {
         defer { sending.remove(key) }
         i.attempts += 1
         update(id) { $0.attempts = i.attempts; $0.lastTry = Date(); $0.state = .sending }
-        WolTelemetry.shared.log("send_attempt", ["request_id": id, "attempt": i.attempts, "reach": reach.key, "dry_run": dryRun])
+        // Practice mode is fixed when the action is tapped: switching it off later never turns a queued practice
+        // action into a real one.
+        let practice = i.dryRun ?? dryRun
+        WolTelemetry.shared.log("send_attempt", ["request_id": id, "attempt": i.attempts, "reach": reach.key, "dry_run": practice])
         let t0 = Date()
         do {
-            let (data, http) = try await call("POST", i.path, json: i.body(dryRun: dryRun), rid: id, timeout: 25)
+            let (data, http) = try await call("POST", i.path, json: i.body(dryRun: practice), rid: id, timeout: 25)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             let r = try? api.decodeJSON(data, as: WolPowerReply.self)
             switch http.statusCode {
@@ -729,6 +766,7 @@ final class WolStore: ObservableObject {
         n.state = .waiting
         n.attempts = 0
         n.lastError = nil
+        n.dryRun = (i.dryRun ?? false) || dryRun          // a retry is never MORE real than the tap or the current mode
         WolTelemetry.shared.log("outbox_retry", ["request_id": n.id, "was": i.id, "action": i.action])
         await submit(n)
     }
@@ -995,10 +1033,11 @@ final class WolStore: ObservableObject {
         schedulesLoaded = true
     }
 
-    func saveSchedule(_ s: WolSchedule) async -> Bool {
+    /// `confirmAll`: the editor's typed "ALL" for a shutdown schedule with a protected machine. Never sent
+    /// implicitly; a plain on/off toggle keeps the server's earlier confirm for the same machines.
+    func saveSchedule(_ s: WolSchedule, confirmAll: Bool = false) async -> Bool {
         var body = s.body
-        // The editor already warned and asked for Face ID: a protected machine in a shutdown schedule needs "ALL".
-        if s.action == "shutdown", s.hosts.contains(where: { host($0)?.protected == true }) { body["confirm"] = "ALL" }
+        if confirmAll, s.action == "shutdown", s.hosts.contains(where: { host($0)?.protected == true }) { body["confirm"] = "ALL" }
         do {
             let (data, http) = try await call(s.id.isEmpty ? "POST" : "PUT", s.id.isEmpty ? "api/schedules" : "api/schedules/\(s.id)", json: body)
             guard (200..<300).contains(http.statusCode) else { throw APIError.server(status: http.statusCode, message: Self.message(data) ?? "Error \(http.statusCode)") }
@@ -1013,6 +1052,11 @@ final class WolStore: ObservableObject {
     }
 
     func setEnabled(_ s: WolSchedule, _ on: Bool) async {
+        // Turning a shutdown schedule on arms a future shutdown: Face ID first, like saving one.
+        if on, s.action == "shutdown", !(await confirmWithFaceID("Turn on a shutdown schedule")) {
+            if let i = schedules.firstIndex(where: { $0.id == s.id }) { schedules[i].enabled = false }
+            return
+        }
         var c = s
         c.enabled = on
         if let i = schedules.firstIndex(where: { $0.id == s.id }) { schedules[i].enabled = on }

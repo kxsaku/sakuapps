@@ -509,12 +509,24 @@ struct WolIntent: Codable, Equatable, Identifiable {
     var lastError: String?
     var lastTry: Date?
     var viaRelay = false
+    /// Practice mode at the moment of the tap (nil only for items saved by an older build).
+    var dryRun: Bool? = nil
 
     /// Shutdown, restart, hibernate, group off, VM shutdown/save: only good for 2 minutes. Wakes: 15.
     var destructive: Bool { !["wake", "start", "cancel"].contains(action) }
     var lifetime: TimeInterval { destructive ? 120 : 900 }
     var expires: Date { requestedAt.addingTimeInterval(lifetime) }
     func isExpired(_ now: Date = Date()) -> Bool { now >= expires }
+    /// Sent at least once without a clear answer (lost reply, app closed mid-send): only SakuWoL knows whether it
+    /// arrived. After it expires the phone asks once more with the SAME request id - the server answers with the
+    /// original job if it arrived, or refuses it as too old if it did not - so the phone never says "not sent" for
+    /// something that ran. It keeps asking (whenever SakuWoL answers) for up to a day, the server's memory of ids.
+    var mayHaveArrived: Bool { attempts > 0 }
+    var checking: Bool { isExpired() && mayHaveArrived }
+    /// Nothing more to learn: never left the phone, or past the server's 24 h memory.
+    func isDead(_ now: Date = Date()) -> Bool {
+        isExpired(now) && (!mayHaveArrived || now >= requestedAt.addingTimeInterval(86_400 - 600))
+    }
 
     var path: String {
         switch kind {

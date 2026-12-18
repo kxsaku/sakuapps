@@ -6,6 +6,10 @@ struct PinEntry: View {
     let appName: String
     let creating: Bool
     var numeric = true
+    /// Optional overrides (SakuWoL's setup-code step); nil keeps the normal PIN wording.
+    var message: String? = nil
+    var placeholder: String? = nil
+    var buttonTitle: String? = nil
     let submit: (String) async -> String?
     @State private var value = ""
     @State private var error: String?
@@ -16,11 +20,11 @@ struct PinEntry: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.l) {
             Text(appName).font(Type_.display).foregroundStyle(Palette.text)
-            Text(creating ? "Choose a PIN for \(appName), at least 4 digits." :
-                    "Enter your \(appName) \(numeric ? "PIN" : "password"). You'll only need it once on this phone.")
+            Text(message ?? (creating ? "Choose a PIN for \(appName), at least 4 digits." :
+                    "Enter your \(appName) \(numeric ? "PIN" : "password"). You'll only need it once on this phone."))
                 .font(Type_.body).foregroundStyle(Palette.text2)
                 .fixedSize(horizontal: false, vertical: true)
-            SecureField("", text: $value, prompt: Text(numeric ? "PIN" : "Password").foregroundColor(Palette.text3))
+            SecureField("", text: $value, prompt: Text(placeholder ?? (numeric ? "PIN" : "Password")).foregroundColor(Palette.text3))
                 .keyboardType(numeric ? .numberPad : .default)
                 .textContentType(.password)
                 .font(.system(size: 22, weight: .medium).monospacedDigit())
@@ -36,7 +40,7 @@ struct PinEntry: View {
             Text(error ?? " ").font(Type_.callout).foregroundStyle(Palette.bad)
                 .frame(height: 20, alignment: .leading)
             Button(action: go) {
-                if busy { ProgressView().tint(Palette.bg) } else { Text(creating ? "Set PIN" : "Sign in") }
+                if busy { ProgressView().tint(Palette.bg) } else { Text(buttonTitle ?? (creating ? "Set PIN" : "Sign in")) }
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(value.count < 4 || busy)

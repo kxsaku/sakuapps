@@ -37,6 +37,10 @@ struct WolRoot: View {
                         switch store.gate {
                         case .enterPin: PinEntry(appName: "SakuWoL", creating: false) { await store.submitPin($0, creating: false) }
                         case .createPin: PinEntry(appName: "SakuWoL", creating: true) { await store.submitPin($0, creating: true) }
+                        case .setupCode:
+                            PinEntry(appName: "SakuWoL", creating: false,
+                                     message: "To prove it's you, SakuWoL sent a 6-digit setup code to this phone (SakuApps notification). Enter it to finish setting your PIN.",
+                                     placeholder: "Setup code", buttonTitle: "Finish") { await store.submitSetupCode($0) }
                         case .unreachable(let m): UnreachableView(appName: "SakuWoL", message: m) { Task { await store.start() } }
                         default: ConnectingView()
                         }

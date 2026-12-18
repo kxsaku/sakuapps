@@ -209,8 +209,13 @@ struct WolScheduleEditor: View {
     @State private var time = Date()
     @State private var saving = false
     @State private var confirmDelete = false
+    @State private var typedAll = ""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appAccent) private var accent
+
+    /// A shutdown schedule with saku-server or the Pi in it needs "ALL" typed, like All off.
+    private var needsAll: Bool { schedule.action == "shutdown" && schedule.hosts.contains(where: { store.host($0)?.protected == true }) }
+    private var allOK: Bool { !needsAll || typedAll.trimmingCharacters(in: .whitespaces) == "ALL" }
 
     private static let zone = TimeZone(identifier: "America/Los_Angeles") ?? .current
     private var isNew: Bool { schedule.id.isEmpty }
@@ -243,8 +248,16 @@ struct WolScheduleEditor: View {
                     }
                     field("Days") { days }
                     field("Machines") { machines }
-                    if schedule.action == "shutdown", schedule.hosts.contains(where: { store.host($0)?.protected == true }) {
+                    if needsAll {
                         Banner(tone: .warn, text: "A core machine is in this shutdown. SakuWoL, DNS or the wake relay may go down with it when it runs.")
+                        TextField("", text: $typedAll, prompt: Text("Type ALL to confirm").foregroundColor(Palette.text3))
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .font(.system(size: 18, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Palette.text)
+                            .padding(.horizontal, Space.l)
+                            .frame(height: 50)
+                            .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
                     }
                     Toggle(isOn: $schedule.enabled) { Text("On").font(Type_.body).foregroundStyle(Palette.text) }
                         .tint(accent)
@@ -264,7 +277,7 @@ struct WolScheduleEditor: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(saving ? "Saving" : "Save") { save() }
                         .font(Type_.body.weight(.semibold))
-                        .disabled(saving || schedule.hosts.isEmpty || schedule.days.isEmpty)
+                        .disabled(saving || schedule.hosts.isEmpty || schedule.days.isEmpty || !allOK)
                 }
             }
             .confirmationDialog("Delete this schedule?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -361,7 +374,7 @@ struct WolScheduleEditor: View {
             if schedule.action == "shutdown", schedule.enabled {
                 guard await store.confirmWithFaceID("Save a shutdown schedule") else { return }
             }
-            if await store.saveSchedule(schedule) { dismiss() }
+            if await store.saveSchedule(schedule, confirmAll: needsAll && allOK) { dismiss() }
         }
     }
 }
