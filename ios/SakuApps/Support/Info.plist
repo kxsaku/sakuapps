@@ -45,6 +45,12 @@
 	<string>Face ID unlocks SakuApps and confirms SakuLaunch sessions.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>SakuSpoof starts a simulated trip from where your iPhone is, and checks whether a simulated location is holding.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- SakuWoL's backup wake path on the Pi is plain HTTP on the home network / Tailscale (no certificate). -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>SakuApps talks to your home server.</string>
 	<key>UIApplicationSceneManifest</key>

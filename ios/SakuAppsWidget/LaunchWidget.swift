@@ -13,6 +13,7 @@ struct SakuAppsWidgets: WidgetBundle {
     var body: some Widget {
         LaunchWidget()
         SpoofWidget()
+        WolWidget()
     }
 }
 

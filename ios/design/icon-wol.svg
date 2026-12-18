@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- SakuWoL, Saku house style: dark diagonal tile, one glyph on a two-stop diagonal gradient (volt yellow).
+       A power symbol whose bar doubles as an antenna: two signal arcs rise out of the ring's gap (wake over the network). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#15120A"/><stop offset="1" stop-color="#090806"/>
+    </linearGradient>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="130" y1="56" x2="390" y2="438">
+      <stop offset="0" stop-color="#FFE58A"/><stop offset="1" stop-color="#C7950E"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g fill="none" stroke="url(#g)" stroke-linecap="round" transform="translate(0 -14)">
+    <path stroke-width="40" d="M166.0 182.8A140 140 0 1 0 346.0 182.8"/>
+    <path stroke-width="40" d="M256 296V214"/>
+    <path stroke-width="22" d="M219.9 173.9A54 54 0 0 1 292.1 173.9"/>
+    <path stroke-width="22" d="M197.2 133.1A100 100 0 0 1 314.8 133.1"/>
+  </g>
+</svg>
