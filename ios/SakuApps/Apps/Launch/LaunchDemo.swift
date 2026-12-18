@@ -18,7 +18,7 @@ enum LaunchDemo {
         guard Demo.isOn else { return }
         let now = Demo.fixedNow.timeIntervalSince1970 * 1000
         var sessions: [[String: Any]] = [
-            ["name": "sl-1210-091502", "socket": "sakulaunch", "managed": true, "created_at": now - 25 * 60_000,
+            ["name": "sl-1210-091502", "title": "SakuVision", "socket": "sakulaunch", "managed": true, "created_at": now - 25 * 60_000,
              "attached": false, "windows": 1, "is_claude": true, "commands": ["claude"]],
             ["name": "sl-1209-183011", "socket": "sakulaunch", "managed": true, "created_at": now - 17 * 3_600_000,
              "attached": false, "windows": 1, "is_claude": true, "commands": ["claude"]],

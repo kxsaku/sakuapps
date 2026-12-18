@@ -265,7 +265,7 @@ struct LaunchHome: View {
         }
         .sheet(isPresented: $newOpen) { NewSessionSheet(store: store) { r in openStarted(r) } }
         .navigationDestination(isPresented: $settingsOpen) { LaunchSettings(store: store) }
-        .confirmationDialog(confirmKill.map { "Kill \($0.name)?" } ?? "",
+        .confirmationDialog(confirmKill.map { "Kill \($0.label)?" } ?? "",
                             isPresented: Binding(get: { confirmKill != nil }, set: { if !$0 { confirmKill = nil } }),
                             titleVisibility: .visible) {
             if let s = confirmKill {
@@ -488,7 +488,7 @@ private struct SessionRow: View {
             Circle().fill(session.is_claude ? Palette.ok : Palette.text3).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(session.name).font(Type_.callout.weight(.semibold).monospaced()).foregroundStyle(Palette.text)
+                    Text(session.label).font(Type_.callout.weight(.semibold).monospaced(session.label == session.name)).foregroundStyle(Palette.text)
                         .lineLimit(1).truncationMode(.middle)
                     if !session.managed {
                         Text("external").font(Type_.micro).foregroundStyle(Palette.text3)
@@ -522,7 +522,7 @@ private struct SessionRow: View {
                     .background(Palette.bad.opacity(0.12), in: Capsule())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Kill session \(session.name)")
+            .accessibilityLabel("Kill session \(session.label)")
         }
         .padding(.vertical, Space.s)
         .contextMenu {

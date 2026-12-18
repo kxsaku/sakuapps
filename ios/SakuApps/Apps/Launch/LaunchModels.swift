@@ -58,14 +58,19 @@ struct TmuxSession: Codable, Identifiable, Equatable {
     let windows: Int
     let is_claude: Bool
     let commands: [String]?
+    /// The chat's name as set in the Claude app (follows renames); nil for an unnamed chat or an old server.
+    let title: String?
     var id: String { socket + "/" + name }
+    var label: String { (title?.isEmpty == false) ? title! : name }
     /// "Claude, up 25m" like the website (first pane command for a plain shell).
     var kind: String {
         if is_claude { return "Claude" }
         if let c = commands?.first, !c.isEmpty { return c }
         return "shell"
     }
-    func meta(now: Date) -> String { kind + ", up " + Uptime.text(created_at, now: now) }
+    func meta(now: Date) -> String {
+        (label == name ? "" : name + " · ") + kind + ", up " + Uptime.text(created_at, now: now)
+    }
     var created: Date? { created_at.map { Date(timeIntervalSince1970: $0 / 1000) } }
 }
 struct SessionList: Codable { let sessions: [TmuxSession] }

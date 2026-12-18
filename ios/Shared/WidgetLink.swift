@@ -99,6 +99,8 @@ enum WidgetLink {
 struct WidgetStatus: Codable, Equatable {
     struct Session: Codable, Equatable {
         let name: String
+        var title: String? = nil     // name set in the Claude app; nil from an older server
+        var label: String { (title?.isEmpty == false) ? title! : name }
         let created_at: Double?      // ms since 1970
         let attached: Bool?
     }

@@ -24,3 +24,6 @@
 
 ## Dec 13 2026
 - SakuMusic: "Make playlist in Plexamp" on every album page. Builds a Plex playlist in album order; songs you don't have yet download and join it as they land. If that album already has a playlist, it opens that one.
+
+## Dec 18 2026
+- SakuLaunch: sessions show the name you gave the chat in the Claude app (it follows renames); the tmux name moves to the small line under it. Same in the widget.

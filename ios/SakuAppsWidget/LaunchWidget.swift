@@ -397,7 +397,7 @@ private struct SmallView: View {
                 BigCount(f: f)
                 Group {
                     if let s = f.sessions.first {
-                        Text("\(s.name) · \(LaunchFacts.age(s.created_at, now: f.now))").privacySensitive()
+                        Text("\(s.label) · \(LaunchFacts.age(s.created_at, now: f.now))").privacySensitive()
                     } else {
                         Text("Tap to start one")
                     }
@@ -453,7 +453,7 @@ private struct MediumView: View {
                 ForEach(Array(list.prefix(3).enumerated()), id: \.offset) { _, s in
                     HStack(spacing: 6) {
                         Circle().fill(s.attached == true ? WTheme.ok : WTheme.text3).frame(width: 5, height: 5)
-                        Text(s.name)
+                        Text(s.label)
                             .font(.system(size: 13, weight: .medium)).foregroundStyle(WTheme.text)
                             .lineLimit(1).truncationMode(.middle)
                             .privacySensitive()
