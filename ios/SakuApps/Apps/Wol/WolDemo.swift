@@ -161,7 +161,7 @@ enum WolDemo {
 
     @MainActor static func prepare(_ store: WolStore) {
         guard Demo.isOn else { return }
-        let relayConfig = WolRelayConfig(urls: ["http://relay.example:9599"], token: "demo", hosts: hosts.map { .init(id: $0.id, name: $0.name) })
+        let relayConfig = WolRelayConfig(urls: ["https://relay.example:9573"], token: "demo", hosts: hosts.map { .init(id: $0.id, name: $0.name) })
         switch screen {
         case "wol.waking":
             store.demoSet(jobs: [wakeJob], tracked: [WolTracked(id: "job-demo-wake", requestId: "demo", label: "Wake Studio",
@@ -232,7 +232,10 @@ enum WolDemo {
             case ("GET", "/api/widget/token"):
                 return (200, ["token": "demo-widget-token"])
             case ("GET", "/api/relay/config"):
-                return (200, ["urls": ["http://relay.example:9599"], "token": "demo", "hosts": [] as [String]] as [String: Any])
+                return (200, ["urls": ["https://relay.example:9573"], "token": "demo", "hosts": [] as [String]] as [String: Any])
+            case ("GET", "/api/jobs"):
+                struct R: Encodable { let jobs: [WolJob]; let missing: [String] }
+                return (200, json(R(jobs: [wakeJob], missing: [])))
             case ("POST", "/api/telemetry"):
                 return (200, ["ok": true])
             case ("POST", "/api/group/power"):

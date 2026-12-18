@@ -18,6 +18,12 @@ struct WolPowerReply: Codable {
     var noop: Bool?
     var message: String?
     var error: String?
+    /// Group calls: what each stage runs, and the machines left out (busy or unable).
+    var plan: [Stage]?
+    var skipped: [Skip]?
+
+    struct Stage: Codable { var host: String?; var order: Int?; var commands: [String]? }
+    struct Skip: Codable { var host: String?; var reason: String? }
 }
 
 /// GET /api/jobs/<id>: a power action as it runs, step by step.
@@ -322,6 +328,8 @@ extension WolHost {
         default: return role.capitalized
         }
     }
+    /// "Server · Core", or just "Storage" when kind and role say the same thing.
+    var kindLine: String { kindWord == roleWord ? kindWord : "\(kindWord) · \(roleWord)" }
     var symbol: String {
         switch kind {
         case "desktop": return "desktopcomputer"

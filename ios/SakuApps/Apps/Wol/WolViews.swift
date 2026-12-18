@@ -208,7 +208,18 @@ private struct WolHeader: View {
         }
         if store.reach == .relay { return "Showing the last known state" }
         if let t = store.updatedAt, store.reach != .direct { return "Last known state from \(WolFormat.time(t))" }
-        return "SakuWoL"
+        // Nothing moving: the next thing that will happen by itself, if any.
+        let timed: [(WolHost, Date)] = store.hosts.compactMap { h -> (WolHost, Date)? in
+            guard let at = h.timer?.at else { return nil }
+            return (h, at.date)
+        }
+        if let next = timed.min(by: { $0.1 < $1.1 }), let p = next.0.timer,
+           let left = WolFormat.duration(next.1.timeIntervalSinceNow) {
+            let h = next.0
+            return "\(h.name): \(WolAction.word(p.action).lowercased()) in \(left)"
+        }
+        let off = store.hosts.count - store.hosts.filter(\.isOn).count
+        return off == 0 ? "Everything is on" : "\(off) off · updates live"
     }
 }
 
@@ -453,7 +464,7 @@ struct WolMachineCard: View {
                             .accessibilityLabel("Protected")
                     }
                 }
-                Text("\(host.kindWord) · \(host.roleWord)").font(Type_.caption).foregroundStyle(Palette.text3)
+                Text(host.kindLine).font(Type_.caption).foregroundStyle(Palette.text3)
                 statusLine
             }
             Spacer(minLength: 0)

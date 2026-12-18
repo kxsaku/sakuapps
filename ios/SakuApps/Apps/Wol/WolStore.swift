@@ -671,9 +671,15 @@ final class WolStore: ObservableObject {
             return
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+        let skipped = (r?.skipped ?? []).compactMap { s in s.host.map { name($0) + (s.reason.map { " (\($0))" } ?? "") } }
+        if !skipped.isEmpty {
+            WolTelemetry.shared.log("group_skipped", ["request_id": i.id, "skipped": skipped.joined(separator: "; ")])
+        }
         if r?.dry_run == true {
-            let cmds = (r?.commands ?? []).count
+            let cmds = (r?.commands ?? []).count + (r?.plan ?? []).reduce(0) { $0 + ($1.commands?.count ?? 0) }
             toaster.show("Practice run: \(cmds) command\(cmds == 1 ? "" : "s") shown, nothing run", tone: .info, seconds: 5)
+        } else if !skipped.isEmpty {
+            toaster.show("Started. Left out: " + skipped.joined(separator: ", "), tone: .warn, seconds: 6)
         } else if i.state == .waiting || i.attempts > 1 {
             toaster.show("Sent: \(i.label)", tone: .ok)
         }
@@ -778,14 +784,17 @@ final class WolStore: ObservableObject {
                 if open.isEmpty { break }
                 if UIApplication.shared.applicationState == .active, self.reach == .direct || self.reach == .unknown {
                     let live = self.watchers > 0 && self.liveSupported
+                    var due: [String] = []
                     for t in open {
                         let j = self.jobs[t.id]
-                        if live && j != nil { continue }
+                        if live && j != nil && j?.dry_run != true { continue }
                         let every: TimeInterval = j?.state == "waiting" ? 30 : 2
                         if let a = asked[t.id], Date().timeIntervalSince(a) < every - 0.2 { continue }
                         asked[t.id] = Date()
-                        await self.followJob(t.id)
+                        due.append(t.id)
                     }
+                    // One request for every job that is due (GET /api/jobs?ids=a,b,c).
+                    if due.count == 1 { await self.followJob(due[0]) } else if !due.isEmpty { await self.followJobs(due) }
                 }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
@@ -803,6 +812,18 @@ final class WolStore: ObservableObject {
             guard (200..<300).contains(http.statusCode) else { return }
             let j = try api.decodeJSON(data, as: WolJob.self)
             mergeJob(j)
+        } catch {}
+    }
+
+    private func followJobs(_ ids: [String]) async {
+        struct R: Decodable { var jobs: [WolJob]?; var missing: [String]? }
+        do {
+            let (data, http) = try await call("GET", "api/jobs?ids=\(ids.joined(separator: ","))", timeout: 15)
+            if http.statusCode == 404 { for id in ids { await followJob(id) }; return }      // older server
+            guard (200..<300).contains(http.statusCode) else { return }
+            let r = try api.decodeJSON(data, as: R.self)
+            for j in r.jobs ?? [] { mergeJob(j) }
+            for id in r.missing ?? [] { markFinished(id) }
         } catch {}
     }
 
@@ -892,7 +913,6 @@ final class WolStore: ObservableObject {
         for u in relay.urls {
             guard let url = URL(string: u + "/health") else { continue }
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
-            req.setValue(relay.token, forHTTPHeaderField: "X-Relay-Token")
             if let res = try? await Self.relaySession.data(for: req), let h = res.1 as? HTTPURLResponse, h.statusCode == 200 {
                 return true
             }
@@ -917,7 +937,7 @@ final class WolStore: ObservableObject {
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue(relay.token, forHTTPHeaderField: "X-Relay-Token")
+            req.setValue("Bearer \(relay.token)", forHTTPHeaderField: "Authorization")
             req.setValue(rid, forHTTPHeaderField: "X-Request-ID")
             req.httpBody = try? JSONSerialization.data(withJSONObject: ["host": h.id, "request_id": rid])
             let t0 = Date()
@@ -925,14 +945,16 @@ final class WolStore: ObservableObject {
             let code = (res?.1 as? HTTPURLResponse)?.statusCode ?? 0
             WolTelemetry.shared.log("relay_result", ["request_id": rid, "host": h.id, "status": code, "via": url.host ?? "",
                                                      "ms": Int(Date().timeIntervalSince(t0) * 1000), "ok": code == 200])
-            if code == 200 {
+            // 429 too_fast = this machine got a wake from the Pi in the last 5 s (a double tap): already sent.
+            let tooFast = code == 429 && (res.flatMap { Self.errorCode($0.0) } == "too_fast")
+            if code == 200 || tooFast {
                 if !quiet {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     toaster.show("Wake sent to \(h.name) through the Pi", tone: .warn, seconds: 5)
                 }
                 return true
             }
-            if code == 401 || code == 403 { break }
+            if code == 401 || code == 403 || code == 404 || code == 429 { break }
         }
         return false
     }

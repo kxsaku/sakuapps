@@ -57,7 +57,7 @@ struct WolDetailSheet: View {
                         Pill(text: "Protected", tone: .warn)
                     }
                 }
-                Text([h.kindWord, h.roleWord, h.os].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                Text([h.kindLine, h.os].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(Type_.callout).foregroundStyle(Palette.text3)
             }
             Spacer()
