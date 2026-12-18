@@ -211,7 +211,11 @@ final class WolStore: ObservableObject {
             guard (200..<300).contains(http.statusCode) else { throw APIError.server(status: http.statusCode, message: "Error \(http.statusCode)") }
             let s = try api.decodeJSON(data, as: S.self)
             if s.logged_in == true || s.unlocked == true { await opened(); return }
-            if s.pin_set == false { gate = .createPin; return }
+            if s.pin_set == false {
+                // Demo screen `wol.setup` shows the setup-code step that follows choosing the first PIN.
+                gate = Demo.isOn && Demo.screen == "wol.setup" ? .setupCode : .createPin
+                return
+            }
             if Keychain.get(Self.pinKey) != nil, (try? await reauthenticate()) != nil { await opened(); return }
             if gate != .enterPin { gate = .enterPin }
         } catch is CancellationError {

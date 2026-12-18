@@ -66,7 +66,8 @@ struct WolWidgetFacts {
         if let s = staleNote { return s }
         if let m = moving.first { return moving.count == 1 ? "\(m.name) \(m.power.word.lowercased())" : "\(moving.count) changing state" }
         if let u = entry.ups {
-            if let r = u.runtime_s, u.onBattery { return "On battery · \(WolFormat.duration(r) ?? "") left" }
+            // Short enough for one line in the medium widget's left column.
+            if let r = u.runtime_s, u.onBattery { return "Battery · \(WolFormat.duration(r) ?? "") left" }
             return u.statusWord
         }
         return on == total ? "Everything is on" : on == 0 ? "Everything is off" : "\(total - on) off"
@@ -206,7 +207,8 @@ private struct WWMedium: View {
                 if let p = f.problem { WWProblem(p: p) } else { WWCount(f: f, size: 38) }
                 Spacer(minLength: 4)
                 if f.problem == nil {
-                    Text(f.line).font(.system(size: 12, weight: .medium)).foregroundStyle(f.lineColor).lineLimit(2)
+                    Text(f.line).font(.system(size: 12, weight: .medium)).foregroundStyle(f.lineColor).lineLimit(1)
+                        .minimumScaleFactor(0.8)
                 }
             }
             .frame(width: 118, alignment: .leading)

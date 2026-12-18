@@ -42,10 +42,12 @@ enum WolDemo {
                             notes: ["Hosts seven virtual machines."],
                             warnings: ["Runs SakuWoL, DNS and every virtual machine. While it is off, only the backup wake path on the Pi can wake it."],
                             protected: true, last_action: WolLastAction(action: "wake", at: ago(790_100), ok: true))
-        let vault = WolHost(id: "vault", name: "Vault", kind: "nas", role: "storage", ip: "10.20.0.20", os: "DSM 7",
+        var vault = WolHost(id: "vault", name: "Vault", kind: "nas", role: "storage", ip: "10.20.0.20", os: "DSM 7",
                             state: "on", since: ago(2_100_000), ping_ms: 1.2, uptime_s: 2_100_000, boot_time: ago(2_100_000),
                             capabilities: allCaps, wake_via: "direct",
                             warnings: ["Media libraries live here. Players show them as unavailable while it is off."])
+        // The home screenshot also shows the "answers ping, controls do not" line.
+        if screen == "wol" { vault.control = WolControl(ok: false, at: ago(40), error: "DSM API timed out") }
         let archive = WolHost(id: "archive", name: "Archive", kind: "nas", role: "storage", ip: "10.20.0.21",
                               os: "Windows Storage Server", state: "off", since: ago(9_400), capabilities: allCaps, wake_via: "direct",
                               notes: ["Night backups are written here."],
@@ -197,7 +199,7 @@ enum WolDemo {
             let b = body as? [String: Any] ?? [:]
             switch (method, path) {
             case ("GET", "/api/auth/status"):
-                return (200, ["pin_set": true, "logged_in": screen != "wol.gate"])
+                return (200, ["pin_set": screen != "wol.setup", "logged_in": screen != "wol.gate" && screen != "wol.setup"])
             case ("POST", "/api/auth/login"), ("POST", "/api/auth/set-pin"), ("POST", "/api/auth/logout"):
                 return (200, ["ok": true])
             case ("GET", "/api/hosts"):
@@ -265,7 +267,7 @@ enum WolDemo {
 // MARK: - Widget gallery (demo only)
 
 /// Draws the widget's own faces (Shared/WolWidgetFace.swift) at their real sizes, so CI screenshots show what lands
-/// on the Home and Lock Screen. Screen id `wol.widgets`.
+/// on the Home and Lock Screen. Screen ids `wol.widgets` and `wol.widgets.lock`.
 struct WolWidgetGallery: View {
     let goHome: () -> Void
 
@@ -273,23 +275,40 @@ struct WolWidgetGallery: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xl) {
-                    SectionLabel(text: "Home Screen")
-                    HStack(alignment: .top, spacing: Space.l) {
-                        small(.sample())
-                        small(.sample(waking: true))
+                    if Demo.screen == "wol.widgets.lock" {
+                        // Second screen: the problem faces and the Lock Screen (below the fold on the first).
+                        SectionLabel(text: "Problems")
+                        HStack(alignment: .top, spacing: Space.l) {
+                            small(offline)
+                            small(WolWidgetEntry(date: Date(), hosts: [], ups: nil, fetchedAt: nil, problem: .notLinked))
+                        }
+                        HStack(alignment: .top, spacing: Space.l) {
+                            small(WolWidgetEntry(date: Date(), hosts: [], ups: nil, fetchedAt: nil, problem: .rejected))
+                            small(WolWidgetEntry(date: Date(), hosts: [], ups: nil, fetchedAt: nil, problem: .offline("No connection")))
+                        }
+                        SectionLabel(text: "Lock Screen")
+                        HStack(alignment: .center, spacing: Space.l) {
+                            lock(.accessoryCircular, .sample())
+                            lock(.accessoryRectangular, .sample())
+                        }
+                        HStack(alignment: .center, spacing: Space.l) {
+                            lock(.accessoryCircular, .sample(waking: true))
+                            lock(.accessoryRectangular, WolWidgetEntry(date: Date(), hosts: [], ups: nil, fetchedAt: nil, problem: .notLinked))
+                        }
+                        lock(.accessoryInline, .sample())
+                    } else {
+                        SectionLabel(text: "Home Screen")
+                        HStack(alignment: .top, spacing: Space.l) {
+                            small(.sample())
+                            small(.sample(waking: true))
+                        }
+                        medium(.sample())
+                        medium(.sample(onBattery: true))
+                        HStack(alignment: .top, spacing: Space.l) {
+                            small(.sample(onBattery: true))
+                            small(offline)
+                        }
                     }
-                    medium(.sample())
-                    medium(.sample(onBattery: true))
-                    HStack(alignment: .top, spacing: Space.l) {
-                        small(offline)
-                        small(WolWidgetEntry(date: Date(), hosts: [], ups: nil, fetchedAt: nil, problem: .notLinked))
-                    }
-                    SectionLabel(text: "Lock Screen")
-                    HStack(alignment: .center, spacing: Space.l) {
-                        lock(.accessoryCircular, .sample())
-                        lock(.accessoryRectangular, .sample())
-                    }
-                    lock(.accessoryInline, .sample())
                 }
                 .padding(Space.xl)
             }

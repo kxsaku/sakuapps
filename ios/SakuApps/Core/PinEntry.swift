@@ -26,7 +26,7 @@ struct PinEntry: View {
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("", text: $value, prompt: Text(placeholder ?? (numeric ? "PIN" : "Password")).foregroundColor(Palette.text3))
                 .keyboardType(numeric ? .numberPad : .default)
-                .textContentType(.password)
+                .textContentType(placeholder == nil ? .password : .oneTimeCode)   // a one-time code is no password to save
                 .font(.system(size: 22, weight: .medium).monospacedDigit())
                 .foregroundStyle(Palette.text)
                 .padding(.horizontal, Space.l)

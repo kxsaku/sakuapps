@@ -185,14 +185,16 @@ private struct WolHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(store.onCount)")
+                // Before the first list arrives there is no count to show: a quiet placeholder, not a false "0".
+                Text(store.hosts.isEmpty ? "—" : "\(store.onCount)")
                     .font(.system(size: 40, weight: .bold).monospacedDigit())
-                    .foregroundStyle(Palette.text)
+                    .foregroundStyle(store.hosts.isEmpty ? Palette.text3 : Palette.text)
                     .contentTransition(.numericText())
                 Text(store.hosts.isEmpty ? "machines" : "of \(store.hosts.count) on")
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(Palette.text2)
-                Spacer(minLength: 0)
+                    .lineLimit(1)
+                Spacer(minLength: Space.s)
                 WolReachChip(reach: store.reach)
             }
             .animation(Motion.standard, value: store.onCount)
@@ -206,6 +208,7 @@ private struct WolHeader: View {
 
     private var subline: String {
         if store.dryRun { return "Practice mode: actions show their commands and run nothing" }
+        if store.hosts.isEmpty { return store.reach == .direct || store.reach == .unknown ? "Loading machines..." : "No machines known yet" }
         let moving = store.hosts.filter(\.isMoving)
         if let m = moving.first {
             return moving.count == 1 ? "\(m.name) is \(m.power.word.lowercased())" : "\(moving.count) machines changing state"
@@ -473,8 +476,17 @@ struct WolMachineCard: View {
                             .accessibilityLabel("Protected")
                     }
                 }
-                Text(host.kindLine).font(Type_.caption).foregroundStyle(Palette.text3)
+                Text(host.kindLine).font(Type_.caption).foregroundStyle(Palette.text3).lineLimit(1)
                 statusLine
+                // Its own line: tacked onto the facts it was the first thing cut off on a narrow phone.
+                if host.controlDown, host.power == .on, store.reach == .direct {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10, weight: .semibold))
+                        Text("Controls not answering").lineLimit(1)
+                    }
+                    .font(Type_.caption.weight(.medium))
+                    .foregroundStyle(Palette.warn)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -516,7 +528,6 @@ struct WolMachineCard: View {
         if host.power == .on {
             if let u = WolFormat.duration(host.uptimeNow) { out.append(u) }
             if let p = WolFormat.ping(host.ping_ms) { out.append(p) }
-            if host.controlDown, store.reach == .direct { out.append("controls not answering") }
         } else if host.power == .off, let s = host.since {
             out.append("since \(WolFormat.time(s.date))")
         }
@@ -574,13 +585,13 @@ private struct WolMoreLinks: View {
         VStack(alignment: .leading, spacing: Space.s) {
             SectionLabel(text: "More").padding(.top, Space.m)
             VStack(spacing: 0) {
-                row("Virtual machines", "square.stack.3d.up", .vms, enabled: store.reach == .direct)
+                row("Virtual machines", "square.stack.3d.up", .vms, enabled: live)
                 divider
-                row("Schedules", "calendar.badge.clock", .schedules, enabled: store.reach == .direct)
+                row("Schedules", "calendar.badge.clock", .schedules, enabled: live)
                 divider
                 row("Power", "bolt", .ups, enabled: true)
                 divider
-                row("History", "clock.arrow.circlepath", .history, enabled: store.reach == .direct)
+                row("History", "clock.arrow.circlepath", .history, enabled: live)
                 divider
                 row("Activity log", "list.bullet.rectangle", .log, enabled: true)
             }
@@ -589,21 +600,32 @@ private struct WolMoreLinks: View {
         }
     }
 
+    /// These screens read from SakuWoL itself (still connecting counts: they load once it answers).
+    private var live: Bool { store.reach == .direct || store.reach == .unknown }
+
     private var divider: some View { Divider().overlay(Palette.line).padding(.leading, 52) }
 
     private func row(_ title: String, _ symbol: String, _ r: WolRoute, enabled: Bool) -> some View {
         Button { path.append(r) } label: {
             HStack(spacing: Space.m) {
-                Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.text2).frame(width: 24)
+                Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(enabled ? Palette.text2 : Palette.text3.opacity(0.6)).frame(width: 24)
                 Text(title).font(Type_.body).foregroundStyle(enabled ? Palette.text : Palette.text3)
                 Spacer()
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.text3)
+                if enabled {
+                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.text3)
+                } else {
+                    Text("Offline").font(Type_.caption).foregroundStyle(Palette.text3)
+                }
             }
             .padding(.horizontal, Space.l)
             .frame(height: 50)
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPressStyle())
+        // Greyed rows read from SakuWoL itself: no dead screen of loading blocks while it is not answering.
+        .disabled(!enabled)
+        .animation(Motion.standard, value: enabled)
     }
 }
 

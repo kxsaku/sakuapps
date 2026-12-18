@@ -38,7 +38,9 @@ wol.offline
 wol.outbox
 wol.relay
 wol.gate
+wol.setup
 wol.widgets
+wol.widgets.lock
 lock
 time
 time.day

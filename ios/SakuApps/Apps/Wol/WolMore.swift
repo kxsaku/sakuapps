@@ -12,7 +12,7 @@ struct WolVMsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.m) {
-                Text("Hyper-V guests on the main server. Read only while this screen is open.")
+                Text("Hyper-V guests on the main server. Checked every 30 seconds while this screen is open.")
                     .font(Type_.callout).foregroundStyle(Palette.text3)
                 if let e = store.vmsError { Banner(tone: .bad, text: e) }
                 if !store.vmsLoaded && store.vms.isEmpty {
@@ -250,14 +250,7 @@ struct WolScheduleEditor: View {
                     field("Machines") { machines }
                     if needsAll {
                         Banner(tone: .warn, text: "A core machine is in this shutdown. SakuWoL, DNS or the wake relay may go down with it when it runs.")
-                        TextField("", text: $typedAll, prompt: Text("Type ALL to confirm").foregroundColor(Palette.text3))
-                            .textInputAutocapitalization(.characters)
-                            .autocorrectionDisabled()
-                            .font(.system(size: 18, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Palette.text)
-                            .padding(.horizontal, Space.l)
-                            .frame(height: 50)
-                            .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+                        WolAllField(typed: $typedAll)
                     }
                     Toggle(isOn: $schedule.enabled) { Text("On").font(Type_.body).foregroundStyle(Palette.text) }
                         .tint(accent)
@@ -561,7 +554,9 @@ struct WolLogView: View {
 
     @ViewBuilder private var server: some View {
         HStack(spacing: Space.s) {
-            chip(errorsOnly ? "Errors only" : "All", on: errorsOnly) { errorsOnly.toggle() }
+            // A toggle chip that always names what it does; filled while it filters.
+            chip("Errors only", on: errorsOnly) { withAnimation(Motion.quick) { errorsOnly.toggle() } }
+                .accessibilityAddTraits(errorsOnly ? .isSelected : [])
             Menu {
                 Button("All machines") { hostFilter = nil }
                 ForEach(store.hosts) { h in Button(h.name) { hostFilter = h.id } }
@@ -636,10 +631,14 @@ struct WolLogView: View {
         .padding(.vertical, Space.s)
     }
 
+    // Made once: a long log scrolls without building a formatter per row.
+    private static let todayFormat: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm:ss"; return f
+    }()
+    private static let dayFormat: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "MMM d HH:mm"; return f
+    }()
     private static func clock(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = Calendar.current.isDateInToday(d) ? "HH:mm:ss" : "MMM d HH:mm"
-        return f.string(from: d)
+        (Calendar.current.isDateInToday(d) ? todayFormat : dayFormat).string(from: d)
     }
 }

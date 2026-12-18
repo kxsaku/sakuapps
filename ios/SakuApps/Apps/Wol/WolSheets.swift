@@ -58,6 +58,7 @@ struct WolDetailSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(h.name).font(Type_.display).foregroundStyle(Palette.text)
+                        .lineLimit(1).minimumScaleFactor(0.75)
                     if h.protected {
                         Pill(text: "Protected", tone: .warn)
                     }
@@ -366,6 +367,7 @@ struct WolTypedConfirm: View {
                         .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
                             .strokeBorder(matches ? Palette.ok.opacity(0.7) : (focused ? Palette.lineStrong : Palette.line), lineWidth: 1))
+                        .animation(Motion.quick, value: matches)
                         .focused($focused)
                 }
                 WolActionBar(title: actionTitle, hold: true, enabled: matches, busy: busy) {
@@ -381,6 +383,7 @@ struct WolTypedConfirm: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
         .presentationBackground(Palette.bg)
         .onAppear { if Demo.isOn { typed = word } else { focused = true } }
     }
@@ -423,7 +426,7 @@ struct WolPlanSheet: View {
     private var waking: Bool { action == "wake" }
     private var chosen: [WolPlan.Item] { (plan?.hosts ?? []).filter { include[$0.id] ?? false }.sorted { $0.order < $1.order } }
     private var protectedChosen: Bool { chosen.contains { store.host($0.id)?.protected == true } }
-    private var ready: Bool { !chosen.isEmpty && (!protectedChosen || typed == "ALL") }
+    private var ready: Bool { !chosen.isEmpty && (!protectedChosen || typed.trimmingCharacters(in: .whitespaces) == "ALL") }
 
     var body: some View {
         ScrollView {
@@ -491,9 +494,10 @@ struct WolPlanSheet: View {
                     }
                 }
                 // The live state next to the plan's reason: the sheet can sit open while machines change.
-                Text([item.reason.map(\.wolSentence) ?? h?.kindWord, h.map { $0.power.word }].compactMap { $0 }.joined(separator: " · "))
+                Text(rowLine(item, h))
                     .font(Type_.caption).foregroundStyle(Palette.text3)
                     .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
             }
             Spacer(minLength: Space.s)
             Toggle("", isOn: Binding(get: { include[item.id] ?? false },
@@ -505,17 +509,19 @@ struct WolPlanSheet: View {
         .padding(.vertical, Space.m)
     }
 
+    /// The plan's reason, then the live state, unless the reason already says it ("Already on · On").
+    private func rowLine(_ item: WolPlan.Item, _ h: WolHost?) -> String {
+        let reason = item.reason.map(\.wolSentence) ?? h?.kindWord
+        guard let h else { return reason ?? "" }
+        let r = (reason ?? "").lowercased()
+        let saysState = r.hasPrefix("already") || r.hasPrefix("not answering") || r.hasPrefix("no answer")
+        return [reason, saysState ? nil : h.power.word].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private var allConfirm: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             Banner(tone: .warn, text: "A core machine is included. SakuWoL, DNS or the wake relay may go down with it.")
-            TextField("", text: $typed, prompt: Text("Type ALL to confirm").foregroundColor(Palette.text3))
-                .textInputAutocapitalization(.characters)
-                .autocorrectionDisabled()
-                .font(.system(size: 18, weight: .medium, design: .monospaced))
-                .foregroundStyle(Palette.text)
-                .padding(.horizontal, Space.l)
-                .frame(height: 50)
-                .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+            WolAllField(typed: $typed)
         }
     }
 
@@ -586,5 +592,28 @@ struct WolPlanSheet: View {
             Button("Done") { dismiss() }.buttonStyle(SecondaryButtonStyle())
         }
         .transition(.opacity)
+    }
+}
+
+/// "Type ALL to confirm" for a shutdown that includes a core machine. Same look as the typed name confirm: the
+/// border turns green once it matches.
+struct WolAllField: View {
+    @Binding var typed: String
+    @FocusState private var focused: Bool
+    private var matches: Bool { typed.trimmingCharacters(in: .whitespaces) == "ALL" }
+
+    var body: some View {
+        TextField("", text: $typed, prompt: Text("Type ALL to confirm").foregroundColor(Palette.text3))
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled()
+            .font(.system(size: 18, weight: .medium, design: .monospaced))
+            .foregroundStyle(Palette.text)
+            .padding(.horizontal, Space.l)
+            .frame(height: 50)
+            .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
+                .strokeBorder(matches ? Palette.ok.opacity(0.7) : (focused ? Palette.lineStrong : Palette.line), lineWidth: 1))
+            .animation(Motion.quick, value: matches)
+            .focused($focused)
     }
 }

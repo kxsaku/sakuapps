@@ -190,11 +190,17 @@ struct WolActionBar: View {
     }
 
     private var fill: Color { tint ?? (hold ? Palette.bad : accent) }
+    /// Working on it (busy, not tappable): a calm neutral bar with a visible spinner, not a dimmed dead one.
+    private var working: Bool { busy && !enabled }
+    private var dimmed: Bool { !enabled && !busy }
 
     private var face: some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
-                .fill(hold ? Palette.surface2 : (enabled ? fill : Palette.surface3))
+                .fill(hold || working ? Palette.surface2 : (enabled ? fill : Palette.surface3))
+            if working {
+                RoundedRectangle(cornerRadius: Radius.m, style: .continuous).strokeBorder(Palette.line, lineWidth: 1)
+            }
             if hold {
                 GeometryReader { g in
                     RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
@@ -206,22 +212,25 @@ struct WolActionBar: View {
             }
             HStack(spacing: Space.s) {
                 if busy {
-                    ProgressView().tint(hold ? Palette.text : Palette.bg)
+                    ProgressView().tint(hold || working ? Palette.text2 : Palette.bg)
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
                 }
                 Text(title).font(Type_.headline)
                 Spacer(minLength: 0)
-                if hold && enabled {
+                if hold && enabled && !busy {
                     Text("Hold").font(Type_.caption).foregroundStyle(Palette.text3)
                 }
             }
-            .foregroundStyle(hold ? (enabled ? Palette.text : Palette.text3) : (enabled ? Palette.bg : Palette.text3))
+            .foregroundStyle(working ? Palette.text2
+                             : hold ? (enabled ? Palette.text : Palette.text3) : (enabled ? Palette.bg : Palette.text3))
             .padding(.horizontal, Space.l)
         }
         .frame(height: 54)
         .contentShape(RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
-        .opacity(enabled ? 1 : 0.6)
+        .opacity(dimmed ? 0.6 : 1)
+        .animation(Motion.standard, value: enabled)
+        .animation(Motion.standard, value: busy)
     }
 }
 
@@ -401,9 +410,11 @@ struct WolReachChip: View {
             Circle().fill(reach.tone.color).frame(width: 6, height: 6)
             Text(reach.word).font(Type_.caption.weight(.medium)).foregroundStyle(reach == .direct ? Palette.text2 : reach.tone.color)
         }
+        .lineLimit(1)
         .padding(.horizontal, 10)
-        .frame(height: 24)
+        .frame(minHeight: 24)
         .background(Palette.surface2, in: Capsule())
+        .fixedSize()
         .animation(Motion.standard, value: reach)
     }
 }
