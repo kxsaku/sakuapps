@@ -30,3 +30,4 @@
 - New app: SakuWoL, the ninth app. Turn the home machines on and off: a live state for every machine, All on / All off with a plan you can adjust, hold-to-confirm and Face ID for anything that powers down, typed confirmation for core machines, shutdown timers, virtual machines, schedules, the UPS, history and an activity log.
 - SakuWoL keeps working through bad connections: actions wait in an outbox and send by themselves when the server answers (wakes for 15 minutes, shutdowns for 2), a retry can never run an action twice, and wakes fall back to a backup path on the Pi when the server itself is off.
 - SakuWoL Home Screen and Lock Screen widgets (read only).
+- SakuWoL first-time setup: after choosing a PIN, a one-time setup code arrives as a notification (stops anyone else on the network from claiming the app first).
