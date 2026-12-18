@@ -488,7 +488,7 @@ private struct SessionRow: View {
             Circle().fill(session.is_claude ? Palette.ok : Palette.text3).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(session.label).font(Type_.callout.weight(.semibold).monospaced(session.label == session.name)).foregroundStyle(Palette.text)
+                    Text(session.label).font(session.label == session.name ? Type_.callout.weight(.semibold).monospaced() : Type_.callout.weight(.semibold)).foregroundStyle(Palette.text)
                         .lineLimit(1).truncationMode(.middle)
                     if !session.managed {
                         Text("external").font(Type_.micro).foregroundStyle(Palette.text3)
