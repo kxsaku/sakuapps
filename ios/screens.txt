@@ -1,9 +1,7 @@
 home
-wol
-wol.host
-wol.waking
 wol.allon
 wol.alloff
+wol.waking
 wol.confirm
 wol.vms
 wol.schedules
@@ -15,3 +13,5 @@ wol.outbox
 wol.relay
 wol.gate
 wol.widgets
+wol
+wol.host

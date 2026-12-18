@@ -72,9 +72,10 @@ struct WolWidgetFacts {
         return on == total ? "Everything is on" : on == 0 ? "Everything is off" : "\(total - on) off"
     }
     var lineColor: Color {
+        // Same order as `line`, so the colour always belongs to the words shown.
         if staleNote != nil { return SWTheme.warn }
-        if entry.ups?.onBattery == true { return SWTheme.warn }
         if !moving.isEmpty { return SWTheme.info }
+        if entry.ups?.onBattery == true { return SWTheme.warn }
         return SWTheme.text3
     }
 }

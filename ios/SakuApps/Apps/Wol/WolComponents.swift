@@ -103,7 +103,7 @@ struct WolHold: ViewModifier {
 
 /// Round power button for a machine card. Tap (wake) or hold (anything destructive).
 struct WolPowerButton: View {
-    enum Mode: Equatable { case wake, off, busy, unavailable }
+    enum Mode: Equatable { case wake, off, busy, timer, unavailable }
     let mode: Mode
     var size: CGFloat = 50
     let label: String
@@ -121,7 +121,7 @@ struct WolPowerButton: View {
             face.contentShape(Circle())
                 .scaleEffect(progress > 0 ? 0.94 + 0.06 * (1 - progress) : 1)
                 .modifier(WolHold(progress: $progress, label: label, action: action))
-        case .busy, .unavailable:
+        case .busy, .timer, .unavailable:
             Button(action: action) { face }
                 .buttonStyle(PressScale(amount: 0.96))
                 .accessibilityLabel(label)
@@ -139,6 +139,8 @@ struct WolPowerButton: View {
                 .padding(1.5)
             if mode == .busy {
                 ProgressView().tint(Palette.text2).scaleEffect(0.8)
+            } else if mode == .timer {
+                Image(systemName: "timer").font(.system(size: size * 0.36, weight: .semibold)).foregroundStyle(Palette.warn)
             } else {
                 Image(systemName: "power")
                     .font(.system(size: size * 0.36, weight: .semibold))
@@ -152,6 +154,7 @@ struct WolPowerButton: View {
         switch mode {
         case .wake: return accent.opacity(0.55)
         case .off: return Palette.lineStrong
+        case .timer: return Palette.warn.opacity(0.5)
         default: return Palette.line
         }
     }

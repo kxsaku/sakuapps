@@ -145,13 +145,14 @@ final class WolStore: ObservableObject {
     var onCount: Int { hosts.filter(\.countsOn).count }
     var mainUPS: WolUPS? { ups.first { $0.onBattery } ?? ups.first }
 
-    /// A job the phone started for this host that has not finished.
+    /// A job running on this host right now (a timer still waiting to fire does not count: the card shows its
+    /// countdown and Cancel instead).
     func activeJob(for id: String) -> WolJob? {
         for t in tracked where !t.finished && t.hosts.contains(id) {
-            if let j = jobs[t.id], !j.isOver { return j }
-            if jobs[t.id] == nil { return WolJob(id: t.id, kind: "host", action: t.action, hosts: t.hosts, state: "running") }
+            if let j = jobs[t.id] { if !j.isOver && j.state != "waiting" { return j } else { continue } }
+            return WolJob(id: t.id, kind: "host", action: t.action, hosts: t.hosts, state: "running")
         }
-        return jobs.values.first { !$0.isOver && $0.hosts.contains(id) }
+        return jobs.values.first { !$0.isOver && $0.state != "waiting" && $0.hosts.contains(id) }
     }
 
     /// The newest job for this host, finished or not (detail sheet steps).
@@ -541,7 +542,7 @@ final class WolStore: ObservableObject {
         WolTelemetry.shared.log("action_tap", ["request_id": intent.id, "host": h.id, "action": action.rawValue,
                                                "delay_s": delay, "reach": reach.key, "protected": h.protected])
         // SakuWoL is down: a wake can still go out through the Pi.
-        if action == .wake, reach != .direct, relayCanWake(h) {
+        if action == .wake, reach == .relay || reach.key == "server_down", relayCanWake(h) {
             if await wakeViaRelay(h, rid: intent.id) { return }
         }
         await submit(intent)
@@ -554,7 +555,7 @@ final class WolStore: ObservableObject {
                                label: action == "wake" ? "Wake \(ids.count) machines" : "Shut down \(ids.count) machines",
                                requestedAt: Date())
         WolTelemetry.shared.log("action_tap", ["request_id": intent.id, "group": ids.joined(separator: ","), "action": action, "reach": reach.key])
-        if action == "wake", reach != .direct, relay != nil {
+        if action == "wake", reach == .relay || reach.key == "server_down", relay != nil {
             var sent = 0
             for id in ids { if let h = host(id), relayCanWake(h), await wakeViaRelay(h, rid: intent.id, quiet: true) { sent += 1 } }
             if sent > 0 { toaster.show("Wake sent to \(sent) through the Pi", tone: .warn); return nil }
@@ -765,15 +766,26 @@ final class WolStore: ObservableObject {
 
     // MARK: jobs
 
-    /// Follows the jobs this phone started until they finish (every 2 s while the app is active).
+    /// Follows the jobs this phone started until they finish. While the live connection is open it already
+    /// carries every job change, so this only asks for jobs it has not seen there. Without it: every 2 s for a
+    /// running job, every 30 s for a timer waiting to fire.
     func kickJobs() {
         guard jobsTask == nil, tracked.contains(where: { !$0.finished }) else { return }
         jobsTask = Task { @MainActor [weak self] in
+            var asked: [String: Date] = [:]
             while let self, !Task.isCancelled {
                 let open = self.tracked.filter { !$0.finished }
                 if open.isEmpty { break }
                 if UIApplication.shared.applicationState == .active, self.reach == .direct || self.reach == .unknown {
-                    for t in open { await self.followJob(t.id) }
+                    let live = self.watchers > 0 && self.liveSupported
+                    for t in open {
+                        let j = self.jobs[t.id]
+                        if live && j != nil { continue }
+                        let every: TimeInterval = j?.state == "waiting" ? 30 : 2
+                        if let a = asked[t.id], Date().timeIntervalSince(a) < every - 0.2 { continue }
+                        asked[t.id] = Date()
+                        await self.followJob(t.id)
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
@@ -962,8 +974,11 @@ final class WolStore: ObservableObject {
     }
 
     func saveSchedule(_ s: WolSchedule) async -> Bool {
+        var body = s.body
+        // The editor already warned and asked for Face ID: a protected machine in a shutdown schedule needs "ALL".
+        if s.action == "shutdown", s.hosts.contains(where: { host($0)?.protected == true }) { body["confirm"] = "ALL" }
         do {
-            let (data, http) = try await call(s.id.isEmpty ? "POST" : "PUT", s.id.isEmpty ? "api/schedules" : "api/schedules/\(s.id)", json: s.body)
+            let (data, http) = try await call(s.id.isEmpty ? "POST" : "PUT", s.id.isEmpty ? "api/schedules" : "api/schedules/\(s.id)", json: body)
             guard (200..<300).contains(http.statusCode) else { throw APIError.server(status: http.statusCode, message: Self.message(data) ?? "Error \(http.statusCode)") }
             WolTelemetry.shared.log("schedule_saved", ["id": s.id, "action": s.action, "enabled": s.enabled])
             await loadSchedules()

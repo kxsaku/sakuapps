@@ -244,12 +244,12 @@ private struct WolDetailActions: View {
                 WolActionBar(title: movingTitle, enabled: false, busy: true) {}
             } else if host.canWakeNow {
                 WolActionBar(title: "Wake") { perform(.wake, nil) }
-            } else if host.canShutNow {
+            } else if host.canShutNow && host.timer == nil {
                 WolActionBar(title: "Shut down", hold: true) { perform(.shutdown, nil) }
             } else if host.power == .off && !host.capabilities.wake {
                 Banner(tone: .neutral, text: "\(host.name) can't be woken remotely. Use its power button.")
             }
-            if store.reach != .relay && host.isOn && !busy { tiles }
+            if store.reach != .relay && host.isOn && !busy && host.timer == nil { tiles }
         }
     }
 
@@ -360,7 +360,7 @@ struct WolTypedConfirm: View {
                         .frame(height: 54)
                         .background(Palette.surface2, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: Radius.m, style: .continuous)
-                            .strokeBorder(matches ? Palette.bad.opacity(0.7) : (focused ? Palette.lineStrong : Palette.line), lineWidth: 1))
+                            .strokeBorder(matches ? Palette.ok.opacity(0.7) : (focused ? Palette.lineStrong : Palette.line), lineWidth: 1))
                         .focused($focused)
                 }
                 WolActionBar(title: actionTitle, hold: true, enabled: matches, busy: busy) {
@@ -485,7 +485,7 @@ struct WolPlanSheet: View {
                         Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.text3)
                     }
                 }
-                Text(item.reason ?? (h.map { "\($0.kindWord) · \($0.power.word)" } ?? ""))
+                Text(item.reason.map(\.wolSentence) ?? (h.map { "\($0.kindWord) · \($0.power.word)" } ?? ""))
                     .font(Type_.caption).foregroundStyle(Palette.text3)
                     .fixedSize(horizontal: false, vertical: true)
             }

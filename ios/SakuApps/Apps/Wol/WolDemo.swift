@@ -13,6 +13,20 @@ enum WolDemo {
     private static let t0 = Date()
     private static func ago(_ s: Double) -> WolStamp { WolStamp(t0.addingTimeInterval(-s)) }
     private static func ahead(_ s: Double) -> WolStamp { WolStamp(t0.addingTimeInterval(s)) }
+    /// The next time "HH:mm" (Pacific) falls on one of `days` (0 = Monday, like the server).
+    private static func nextRun(_ time: String, _ days: [Int]) -> WolStamp? {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "America/Los_Angeles") ?? .current
+        let p = time.split(separator: ":").compactMap { Int($0) }
+        guard p.count == 2 else { return nil }
+        for d in 0..<8 {
+            guard let day = cal.date(byAdding: .day, value: d, to: t0),
+                  let at = cal.date(bySettingHour: p[0], minute: p[1], second: 0, of: day) else { continue }
+            let wd = (cal.component(.weekday, from: at) + 5) % 7          // Sunday 1 -> 6, Monday 2 -> 0
+            if days.contains(wd), at > t0 { return WolStamp(at) }
+        }
+        return nil
+    }
 
     // MARK: machines
 
@@ -86,9 +100,9 @@ enum WolDemo {
 
     static var schedules: [WolSchedule] {
         [WolSchedule(id: "s1", name: "Desk morning", hosts: ["studio"], action: "wake", time: "07:30", days: [0, 1, 2, 3, 4], enabled: true,
-                     next_run: ahead(40_000)),
+                     next_run: nextRun("07:30", [0, 1, 2, 3, 4])),
          WolSchedule(id: "s2", name: "Night off", hosts: ["forge", "studio"], action: "shutdown", time: "01:00", days: [0, 1, 2, 3, 4, 5, 6],
-                      enabled: true, next_run: ahead(14_000)),
+                      enabled: true, next_run: nextRun("01:00", [0, 1, 2, 3, 4, 5, 6])),
          WolSchedule(id: "s3", name: "Weekend archive", hosts: ["archive"], action: "wake", time: "09:00", days: [5], enabled: false)]
     }
 
@@ -262,7 +276,7 @@ struct WolWidgetGallery: View {
                         small(.sample(waking: true))
                     }
                     medium(.sample())
-                    medium(.sample(onBattery: true, waking: true))
+                    medium(.sample(onBattery: true))
                     HStack(alignment: .top, spacing: Space.l) {
                         small(offline)
                         small(WolWidgetEntry(date: Date(), hosts: [], ups: nil, fetchedAt: nil, problem: .notLinked))

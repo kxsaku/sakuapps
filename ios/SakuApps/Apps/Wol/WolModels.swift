@@ -362,7 +362,8 @@ struct WolLiveReply: Decodable {
     }
 }
 
-/// GET /api/logs: the server's own log, redacted, newest first.
+/// GET /api/logs: the server's own log (wollog rows: t, lvl, ev, src, rid, host, job, ... any other fields),
+/// redacted, newest first. Rows without a `msg` get one made from their fields.
 struct WolLogLine: Decodable, Equatable, Identifiable {
     var t: WolStamp?
     var level: String
@@ -373,30 +374,57 @@ struct WolLogLine: Decodable, Equatable, Identifiable {
     var request_id: String?
     var job_id: String?
     var ok: Bool?
-    var ms: Double?
-    var exit: Int?
+    var src: String?
     var seq: Int = 0
     var id: String { "\(seq)|\(t?.date.timeIntervalSince1970 ?? 0)|\(msg.prefix(40))" }
 
-    enum CodingKeys: String, CodingKey { case t, ts, level, kind, event, msg, message, host, action, request_id, job_id, ok, ms, exit }
     init(t: WolStamp?, level: String, kind: String, msg: String, host: String? = nil, action: String? = nil,
-         request_id: String? = nil, job_id: String? = nil, ok: Bool? = nil, ms: Double? = nil, exit: Int? = nil) {
+         request_id: String? = nil, job_id: String? = nil, ok: Bool? = nil, src: String? = nil) {
         self.t = t; self.level = level; self.kind = kind; self.msg = msg; self.host = host; self.action = action
-        self.request_id = request_id; self.job_id = job_id; self.ok = ok; self.ms = ms; self.exit = exit
+        self.request_id = request_id; self.job_id = job_id; self.ok = ok; self.src = src
     }
+
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    /// Keys shown in their own places, never in the made-up message.
+    private static let known: Set<String> = ["t", "at", "ts", "lvl", "level", "ev", "kind", "event", "msg", "message", "host",
+                                             "action", "rid", "request_id", "job", "job_id", "ok", "src", "rx", "run", "n"]
+
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        t = c.soft(WolStamp.self, .t) ?? c.soft(WolStamp.self, .ts)
-        level = c.soft(String.self, .level) ?? "info"
-        kind = c.soft(String.self, .kind) ?? c.soft(String.self, .event) ?? ""
-        msg = c.soft(String.self, .msg) ?? c.soft(String.self, .message) ?? ""
-        host = c.soft(String.self, .host)
-        action = c.soft(String.self, .action)
-        request_id = c.soft(String.self, .request_id)
-        job_id = c.soft(String.self, .job_id)
-        ok = c.soft(Bool.self, .ok)
-        ms = c.soft(Double.self, .ms)
-        exit = c.soft(Int.self, .exit)
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        func str(_ k: String) -> String? {
+            let key = AnyKey(stringValue: k)
+            if let s = try? c.decodeIfPresent(String.self, forKey: key) { return s }
+            if let d = try? c.decodeIfPresent(Double.self, forKey: key) {
+                return d == d.rounded() && abs(d) < 1e15 ? String(Int(d)) : String(format: "%.2f", d)
+            }
+            if let b = try? c.decodeIfPresent(Bool.self, forKey: key) { return b ? "true" : "false" }
+            if let a = try? c.decodeIfPresent([String].self, forKey: key) { return a.joined(separator: ",") }
+            return nil
+        }
+        t = (try? c.decodeIfPresent(WolStamp.self, forKey: AnyKey(stringValue: "t"))) ?? nil
+        if t == nil { t = (try? c.decodeIfPresent(WolStamp.self, forKey: AnyKey(stringValue: "at"))) ?? nil }
+        level = str("lvl") ?? str("level") ?? "info"
+        kind = str("ev") ?? str("kind") ?? str("event") ?? ""
+        host = str("host")
+        action = str("action")
+        request_id = str("rid") ?? str("request_id")
+        job_id = str("job") ?? str("job_id")
+        ok = (try? c.decodeIfPresent(Bool.self, forKey: AnyKey(stringValue: "ok"))) ?? nil
+        src = str("src")
+        if let m = str("msg") ?? str("message"), !m.isEmpty {
+            msg = m
+        } else if kind == "request", let method = str("method") {
+            msg = "\(method) \(str("path") ?? str("route") ?? "") \(str("code") ?? "")" + (str("ms").map { " (\($0) ms)" } ?? "")
+        } else {
+            let rest = c.allKeys.map(\.stringValue).filter { !Self.known.contains($0) }.sorted()
+            msg = rest.prefix(8).compactMap { k in str(k).map { "\(k)=\($0.prefix(80))" } }.joined(separator: "  ")
+        }
     }
 
     var isError: Bool { level == "error" || ok == false }
@@ -489,7 +517,9 @@ struct WolIntent: Codable, Equatable, Identifiable {
     }
 
     func body(dryRun: Bool) -> [String: Any] {
-        var b: [String: Any] = ["action": action, "request_id": id, "requested_at": WolIntent.iso(requestedAt)]
+        // sent_at lets the server judge the age by this phone's own clock when the two clocks disagree.
+        var b: [String: Any] = ["action": action, "request_id": id, "requested_at": WolIntent.iso(requestedAt),
+                                "sent_at": WolIntent.iso(Date())]
         if kind == "group" { b["hosts"] = hosts }
         if let delay_s { b["delay_s"] = delay_s }
         if let confirm { b["confirm"] = confirm }
@@ -513,4 +543,9 @@ struct WolTracked: Codable, Equatable, Identifiable {
     var action: String
     var started: Date
     var finished = false
+}
+
+extension String {
+    /// "storage first, so..." -> "Storage first, so..."
+    var wolSentence: String { isEmpty ? self : prefix(1).uppercased() + dropFirst() }
 }

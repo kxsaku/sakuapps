@@ -276,6 +276,24 @@ enum WolFormat {
         return ms < 1 ? "<1 ms" : "\(Int(ms.rounded())) ms"
     }
 
+    /// "today", "tomorrow" or "Fri" (for a date within the next week).
+    static func day(_ d: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "today" }
+        if cal.isDateInTomorrow(d) { return "tomorrow" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.dateFormat = "EEE"
+        return f.string(from: d)
+    }
+
+    static func clockTime(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US")
+        f.dateFormat = "h:mm a"
+        return f.string(from: d)
+    }
+
     static func time(_ d: Date) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US")

@@ -505,6 +505,7 @@ struct WolMachineCard: View {
     private func mode(busy: Bool) -> WolPowerButton.Mode {
         if store.reach == .relay { return store.relayCanWake(host) ? .wake : .unavailable }
         if busy || host.isMoving { return .busy }
+        if host.timer != nil { return .timer }
         if host.canWakeNow { return .wake }
         if host.canShutNow { return .off }
         return .unavailable
@@ -522,7 +523,7 @@ struct WolMachineCard: View {
         switch mode(busy: store.isBusy(host.id)) {
         case .wake: act(.wake)
         case .off: act(.shutdown)
-        case .busy: open()
+        case .busy, .timer: open()
         case .unavailable:
             if store.reach == .relay { store.toaster.show("The backup path can only wake machines it knows") }
             else if host.power == .off && !host.capabilities.wake { store.toaster.show("\(host.name) can't be woken remotely") }

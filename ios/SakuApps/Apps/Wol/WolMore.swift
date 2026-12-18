@@ -198,7 +198,7 @@ private struct WolScheduleRow: View {
     private var sub: String {
         var s = schedule.daysText
         if !schedule.name.isEmpty { s += " · " + names }
-        if schedule.enabled, let n = schedule.next_run { s += " · next \(WolFormat.time(n.date))" }
+        if schedule.enabled, let n = schedule.next_run { s += " · next: \(WolFormat.day(n.date))" }
         return s
     }
 }
@@ -243,6 +243,9 @@ struct WolScheduleEditor: View {
                     }
                     field("Days") { days }
                     field("Machines") { machines }
+                    if schedule.action == "shutdown", schedule.hosts.contains(where: { store.host($0)?.protected == true }) {
+                        Banner(tone: .warn, text: "A core machine is in this shutdown. SakuWoL, DNS or the wake relay may go down with it when it runs.")
+                    }
                     Toggle(isOn: $schedule.enabled) { Text("On").font(Type_.body).foregroundStyle(Palette.text) }
                         .tint(accent)
                     if !isNew {
@@ -486,7 +489,8 @@ struct WolHistoryView: View {
                     Text(WolAction.word(e.action)).font(Type_.callout.weight(.semibold)).foregroundStyle(Palette.text)
                     if let h = e.host { Text(store.host(h)?.name ?? h).font(Type_.callout).foregroundStyle(Palette.text2) }
                     Spacer(minLength: 0)
-                    if let t = e.t { Text(WolFormat.time(t.date)).font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3) }
+                    // The day is already the section heading.
+                    if let t = e.t { Text(WolFormat.clockTime(t.date)).font(Type_.caption.monospacedDigit()).foregroundStyle(Palette.text3) }
                 }
                 if let m = e.msg, !m.isEmpty {
                     Text(m).font(Type_.caption).foregroundStyle(e.ok == false ? Palette.bad : Palette.text3)
@@ -562,8 +566,8 @@ struct WolLogView: View {
             EmptyNote(text: "Nothing logged for this filter.")
         }
         ForEach(store.logs) { l in
-            logRow(time: l.t?.date, tone: l.tone, kind: l.kind, text: l.msg, host: l.host.flatMap { store.host($0)?.name ?? $0 },
-                   rid: l.request_id)
+            logRow(time: l.t?.date, tone: l.tone, kind: l.src == "phone" ? "phone · " + l.kind : l.kind, text: l.msg,
+                   host: l.host.flatMap { store.host($0)?.name ?? $0 }, rid: l.request_id)
             Divider().overlay(Palette.line)
         }
         Text("Full log on the server: wollog").font(Type_.caption).foregroundStyle(Palette.text3).padding(.top, Space.m)
