@@ -264,7 +264,7 @@ enum WolDemo {
     }
 }
 
-// MARK: - Widget gallery (demo only, two CI screens)
+// MARK: - Widget gallery (demo only; CI screens wol.widgets + wol.widgets.lock)
 
 /// Draws the widget's own faces (Shared/WolWidgetFace.swift) at their real sizes, so CI screenshots show what lands
 /// on the Home and Lock Screen. Screen ids `wol.widgets` and `wol.widgets.lock`.
