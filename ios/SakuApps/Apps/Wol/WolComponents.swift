@@ -341,7 +341,7 @@ struct WolPowerRing: View {
     private func subline(_ now: Date) -> String {
         switch host.power {
         case .on:
-            if let u = WolFormat.duration(host.uptime_s) { return "for \(u)" }
+            if let u = WolFormat.duration(host.uptimeNow) { return "for \(u)" }
             return host.since.map { "since \(WolFormat.time($0.date))" } ?? ""
         case .waking, .shutting_down, .restarting:
             return since.map { WolFormat.clock(now.timeIntervalSince($0)) } ?? ""

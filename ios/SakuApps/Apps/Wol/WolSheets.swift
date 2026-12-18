@@ -20,6 +20,11 @@ struct WolDetailSheet: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, Space.s)
                         WolDetailStats(host: h, relay: store.reach == .relay)
+                        if h.controlDown, store.reach == .direct {
+                            Banner(tone: .warn, text: "It answers ping, but SakuWoL cannot reach its controls"
+                                   + (h.control?.error.map { " (\($0))" } ?? "")
+                                   + ". Shut down and restart will fail until that works again.")
+                        }
                         if let t = h.timer, store.reach == .direct { WolTimerCard(store: store, host: h, timer: t) }
                         if let j = store.latestJob(for: h.id) { WolStepsCard(job: j, hostID: h.id) }
                         WolDetailActions(store: store, host: h, perform: { a, d in perform(h, a, delay: d) },
@@ -116,7 +121,7 @@ private struct WolDetailStats: View {
         VStack(spacing: Space.l) {
             HStack(spacing: Space.l) {
                 WolStat(label: "Ping", value: relay ? "—" : (WolFormat.ping(host.ping_ms) ?? "—"))
-                WolStat(label: "Up for", value: relay ? "—" : (host.isOn ? WolFormat.duration(host.uptime_s) ?? "—" : "—"))
+                WolStat(label: "Up for", value: relay ? "—" : (host.isOn ? WolFormat.duration(host.uptimeNow) ?? "—" : "—"))
             }
             HStack(spacing: Space.l) {
                 WolStat(label: "Last boot", value: host.boot_time.map { WolFormat.time($0.date) } ?? "—")
@@ -485,7 +490,8 @@ struct WolPlanSheet: View {
                         Image(systemName: "lock.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.text3)
                     }
                 }
-                Text(item.reason.map(\.wolSentence) ?? (h.map { "\($0.kindWord) · \($0.power.word)" } ?? ""))
+                // The live state next to the plan's reason: the sheet can sit open while machines change.
+                Text([item.reason.map(\.wolSentence) ?? h?.kindWord, h.map { $0.power.word }].compactMap { $0 }.joined(separator: " · "))
                     .font(Type_.caption).foregroundStyle(Palette.text3)
                     .fixedSize(horizontal: false, vertical: true)
             }

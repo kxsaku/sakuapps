@@ -306,10 +306,15 @@ struct WolOutboxCard: View {
 
     private func detail(_ i: WolIntent, now: Date) -> String {
         switch i.state {
-        case .expired: return "Not sent - tap Retry\(i.destructive ? " (Face ID again)" : "")"
+        case .expired:
+            let again = "tap Retry\(i.destructive ? " (Face ID again)" : "")"
+            if let e = i.lastError, e.hasPrefix("Unknown") || e.hasPrefix("Never") { return "\(e) · \(again)" }
+            return "Not sent - \(again)"
         case .failed: return i.lastError ?? "Not sent"
         case .sending: return "Sending..."
         case .waiting:
+            // Its reply was lost and its time is up: the next connection only asks SakuWoL whether it arrived.
+            if i.isExpired(now), i.mayHaveArrived { return "Reply lost · checking whether it arrived" }
             let left = max(0, i.expires.timeIntervalSince(now))
             let why = i.lastError == "Waiting for sign-in" ? "Waiting for sign-in" : "Waiting for connection"
             return "\(why) · gives up in \(WolFormat.clock(left))"
@@ -509,8 +514,9 @@ struct WolMachineCard: View {
     private var facts: String {
         var out: [String] = []
         if host.power == .on {
-            if let u = WolFormat.duration(host.uptime_s) { out.append(u) }
+            if let u = WolFormat.duration(host.uptimeNow) { out.append(u) }
             if let p = WolFormat.ping(host.ping_ms) { out.append(p) }
+            if host.controlDown, store.reach == .direct { out.append("controls not answering") }
         } else if host.power == .off, let s = host.since {
             out.append("since \(WolFormat.time(s.date))")
         }

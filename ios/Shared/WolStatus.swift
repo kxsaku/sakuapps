@@ -105,6 +105,22 @@ struct WolLastAction: Codable, Equatable {
     }
 }
 
+/// Whether SakuWoL can reach the machine's controls (ssh / DSM API / WinRM), from its last status check or command.
+struct WolControl: Codable, Equatable {
+    var ok: Bool?
+    var at: WolStamp?
+    var error: String?
+
+    enum CodingKeys: String, CodingKey { case ok, at, error }
+    init(ok: Bool? = nil, at: WolStamp? = nil, error: String? = nil) { self.ok = ok; self.at = at; self.error = error }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = c.soft(Bool.self, .ok)
+        at = c.soft(WolStamp.self, .at)
+        error = c.soft(String.self, .error)
+    }
+}
+
 /// One machine SakuWoL can power.
 struct WolHost: Codable, Equatable, Identifiable {
     var id: String
@@ -126,10 +142,11 @@ struct WolHost: Codable, Equatable, Identifiable {
     var protected: Bool
     var pending: WolPending?
     var last_action: WolLastAction?
+    var control: WolControl?
 
     enum CodingKeys: String, CodingKey {
         case id, name, kind, role, ip, mac, os, state, since, ping_ms, uptime_s, boot_time, capabilities, wake_via
-        case notes, warnings, protected, pending, last_action
+        case notes, warnings, protected, pending, last_action, control
     }
 
     init(id: String, name: String, kind: String, role: String, ip: String? = nil, mac: String? = nil, os: String? = nil,
@@ -163,17 +180,26 @@ struct WolHost: Codable, Equatable, Identifiable {
         protected = c.soft(Bool.self, .protected) ?? false
         pending = c.soft(WolPending.self, .pending)
         last_action = c.soft(WolLastAction.self, .last_action)
+        control = c.soft(WolControl.self, .control)
     }
 
     // MARK: meaning
 
     var power: WolPower { WolPower(rawValue: state) ?? .unknown }
+    /// Uptime now, from the boot time (the server's uptime_s is as of its reply; replies only come on change).
+    var uptimeNow: Double? {
+        guard power == .on else { return nil }
+        if let b = boot_time?.date { let u = Date().timeIntervalSince(b); if u >= 0 { return u } }
+        return uptime_s
+    }
     var isOn: Bool { power == .on }
     /// Counts as on for the "4 of 7 on" summary: up, or on its way down.
     var countsOn: Bool { power == .on || power == .shutting_down || power == .restarting }
     var isMoving: Bool { power == .waking || power == .shutting_down || power == .restarting }
     var canWakeNow: Bool { capabilities.wake && (power == .off || power == .unknown) }
     var canShutNow: Bool { capabilities.shutdown && power == .on }
+    /// Answers ping, but its controls (ssh / DSM API / WinRM) did not answer at the last check.
+    var controlDown: Bool { power == .on && control?.ok == false }
     /// A shutdown (or other action) on a timer that has not fired yet.
     var timer: WolPending? {
         guard let p = pending, ["shutdown", "restart", "hibernate"].contains(p.action), !isMoving else { return nil }

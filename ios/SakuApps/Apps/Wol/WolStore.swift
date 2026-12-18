@@ -113,6 +113,8 @@ final class WolStore: ObservableObject {
     private var outboxTask: Task<Void, Never>?
     private var jobsTask: Task<Void, Never>?
     private var probeTask: Task<Void, Never>?
+    /// The long-poll in flight (cancelled when the network path changes).
+    private var liveTask: Task<Bool, Error>?
     private var lastProbe = Date.distantPast
     private var lastUPS = Date.distantPast
     private var lastVMs = Date.distantPast
@@ -166,7 +168,10 @@ final class WolStore: ObservableObject {
 
     /// Buttons for this host wait while something is already happening to it.
     func isBusy(_ id: String) -> Bool {
-        sending.contains(id) || activeJob(for: id) != nil || (queued(for: id).map { $0.state != .expired && $0.state != .failed } ?? false)
+        // An old item that is only being checked ("did it arrive?") does not hold the buttons: the server's own
+        // busy / already-off checks cover a new tap.
+        sending.contains(id) || activeJob(for: id) != nil
+            || (queued(for: id).map { $0.state != .expired && $0.state != .failed && !$0.checking } ?? false)
     }
 
     var relayUsable: Bool { reach == .relay && relay != nil }
@@ -395,6 +400,8 @@ final class WolStore: ObservableObject {
 
     private func pathChanged(_ ok: Bool, _ kind: String, _ vpn: Bool) {
         WolTelemetry.shared.log("network", ["ok": ok, "net": kind, "vpn": vpn])
+        // The open long-poll rode the old network: drop it; watch() reconnects on the new one right away.
+        liveTask?.cancel()
         if !ok { setReach(.noInternet); return }
         // A network came back (or changed): find out at once whether SakuWoL answers.
         probeSoon(force: true)
@@ -450,7 +457,20 @@ final class WolStore: ObservableObject {
             if Date().timeIntervalSince(lastUPS) > 30 { Task { await refreshUPS() } }
             do {
                 if liveSupported {
-                    let changed = try await liveOnce()
+                    // The long-poll runs in its own task so a network switch (Wi-Fi <-> cellular, Tailscale up/down)
+                    // can drop it at once: its old connection would otherwise hang until the 40 s timeout.
+                    let t = Task { @MainActor [weak self] () throws -> Bool in try await self?.liveOnce() ?? false }
+                    liveTask = t
+                    let changed: Bool
+                    do {
+                        changed = try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
+                        liveTask = nil
+                    } catch is CancellationError where !Task.isCancelled {
+                        liveTask = nil
+                        WolTelemetry.shared.log("live_reconnect", ["why": "network changed"])
+                        connected = false
+                        continue
+                    }
                     if !connected { connected = true; WolTelemetry.shared.log("live_connect", ["version": version]) }
                     if !changed && Task.isCancelled { break }
                 } else {
@@ -631,11 +651,15 @@ final class WolStore: ObservableObject {
     private func send(_ id: String) async -> SendOutcome {
         guard let idx = outbox.firstIndex(where: { $0.id == id }) else { return .failed("gone") }
         var i = outbox[idx]
-        if i.isExpired() {
-            update(id) { $0.state = .expired; $0.lastError = "Not sent in time" }
+        if i.isDead() {
+            update(id) { $0.state = .expired; $0.lastError = i.mayHaveArrived ? "Unknown whether it arrived - see History" : "Not sent in time" }
             WolTelemetry.shared.log("outbox_expired", ["request_id": id, "action": i.action, "target": i.target, "attempts": i.attempts])
             return .expired
         }
+        // Expired after a try with no clear answer: this send only ASKS (same request id, same requested_at). SakuWoL
+        // answers with the original job if it arrived, or 409 stale_request if it never did - nothing new can run.
+        let checking = i.checking
+        if checking { WolTelemetry.shared.log("outbox_check", ["request_id": id, "action": i.action, "attempts": i.attempts]) }
         let key = i.kind == "group" ? "group" : i.target
         sending.insert(key)
         defer { sending.remove(key) }
@@ -662,7 +686,8 @@ final class WolStore: ObservableObject {
                 WolTelemetry.shared.log(code == "stale_request" ? "stale" : code == "busy" ? "busy" : "error",
                                         ["request_id": id, "status": 409, "error": code, "ms": ms])
                 if code == "stale_request" {
-                    update(id) { $0.state = .expired; $0.lastError = "Too old to send safely" }
+                    // SakuWoL never got it (it would have answered with the original job): truly not sent.
+                    update(id) { $0.state = .expired; $0.lastError = checking ? "Never reached SakuWoL - nothing ran" : "Too old to send safely" }
                     return .expired
                 }
                 let msg: String
@@ -717,6 +742,8 @@ final class WolStore: ObservableObject {
             toaster.show("Practice run: \(cmds) command\(cmds == 1 ? "" : "s") shown, nothing run", tone: .info, seconds: 5)
         } else if !skipped.isEmpty {
             toaster.show("Started. Left out: " + skipped.joined(separator: ", "), tone: .warn, seconds: 6)
+        } else if i.checking {
+            toaster.show("It did arrive: \(i.label)", tone: .ok, seconds: 5)
         } else if i.state == .waiting || i.attempts > 1 {
             toaster.show("Sent: \(i.label)", tone: .ok)
         }
@@ -777,9 +804,10 @@ final class WolStore: ObservableObject {
         outboxTask = Task { @MainActor [weak self] in
             var failures = 0
             while let self, !Task.isCancelled {
-                // Expire what is too old, and stop when nothing is left to send.
-                for i in self.outbox where (i.state == .waiting || i.state == .sending) && i.isExpired() {
-                    self.update(i.id) { $0.state = .expired; $0.lastError = "Not sent in time" }
+                // Expire what is too old (an item that may have arrived stays, to ask SakuWoL), and stop when
+                // nothing is left to send.
+                for i in self.outbox where (i.state == .waiting || i.state == .sending) && i.isDead() {
+                    self.update(i.id) { $0.state = .expired; $0.lastError = i.mayHaveArrived ? "Unknown whether it arrived - see History" : "Not sent in time" }
                     WolTelemetry.shared.log("outbox_expired", ["request_id": i.id, "action": i.action, "attempts": i.attempts])
                 }
                 let pending = self.outbox.filter { $0.state == .waiting || $0.state == .sending }
@@ -788,7 +816,7 @@ final class WolStore: ObservableObject {
                 if UIApplication.shared.applicationState != .background, self.gate == .open {
                     for i in pending {
                         // Wakes can go out through the Pi while SakuWoL is down.
-                        if i.action == "wake", self.reach == .relay, i.kind == "host", let h = self.host(i.target), self.relayCanWake(h) {
+                        if i.action == "wake", !i.isExpired(), self.reach == .relay, i.kind == "host", let h = self.host(i.target), self.relayCanWake(h) {
                             if await self.wakeViaRelay(h, rid: i.id) { self.removeIntent(i.id); progressed = true; continue }
                         }
                         if self.reach == .noInternet { break }
