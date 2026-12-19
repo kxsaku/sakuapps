@@ -450,8 +450,12 @@ struct WolMachineCard: View {
     var body: some View {
         let busy = store.isBusy(host.id)
         HStack(alignment: .center, spacing: Space.m) {
+            // The long-press menu lives on the info/name area only. It used to sit on the whole card,
+            // which made iOS's context-menu long-press swallow the power button's own hold-to-shut-down
+            // gesture (Brandon, Dec 19: holding power popped the menu instead of turning the machine off).
             Button(action: open) { info }
                 .buttonStyle(PressScale(amount: 0.985))
+                .contextMenu { menu }
             WolPowerButton(mode: mode(busy: busy), label: buttonLabel, action: tapPower)
         }
         .padding(.leading, Space.m)
@@ -462,7 +466,6 @@ struct WolMachineCard: View {
             if host.isMoving { WolHairline(host: host).padding(.horizontal, Space.l).padding(.bottom, 1) }
         }
         .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).strokeBorder(Palette.line, lineWidth: 1))
-        .contextMenu { menu }
     }
 
     private var info: some View {
