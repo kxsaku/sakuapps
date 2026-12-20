@@ -57,6 +57,9 @@ final class TextsStore: ObservableObject {
 
     private let flight = SingleFlight()
     private var lastRefresh: Date?
+    /// Bumped by Unpair: a reply that was in flight when the phone forgot its pairing is dropped (it must not reopen
+    /// the lists or write a snapshot back to disk).
+    private var epoch = 0
 
     init() {
         if let d = api.peekData(Self.statusPath), let s = try? JSONDecoder().decode(TextsStatus.self, from: d) { status = s }
@@ -141,6 +144,7 @@ final class TextsStore: ObservableObject {
     }
 
     private func forgetLocally() {
+        epoch += 1
         TextsAuth.forget()
         api.forgetSnapshots()
         status = nil; threads = nil; drafts = nil; tasks = nil
@@ -158,12 +162,14 @@ final class TextsStore: ObservableObject {
 
     private func refreshNow(loud: Bool) async {
         lastRefresh = Date()
+        let started = epoch
         async let s = fetch(Self.statusPath, TextsStatus.self)
         async let t = fetch(Self.threadsPath, TextsList<TextsThread>.self)
         async let d = fetch(Self.draftsPath, TextsList<TextsDraft>.self, keep: false)
         async let k = fetch(Self.tasksPath, TextsList<TextsTask>.self, keep: false)
         async let b = fetch(Self.billsPath("pending"), TextsList<TextsBill>.self, keep: false)
         let (rs, rt, rd, rk, rb) = await (s, t, d, k, b)
+        guard started == epoch else { return }                  // unpaired meanwhile
         // Bills are an extra: their errors show on the Bills screen, never block the main lists.
         if case .success(let v) = rb, v.items != bills["pending"] { withAnimation(Motion.standard) { bills["pending"] = v.items } }
 
@@ -206,9 +212,11 @@ final class TextsStore: ObservableObject {
     }
 
     private func fetch<T: Decodable>(_ path: String, _ type: T.Type, keep: Bool = true) async -> Result<T, Error> {
+        let started = epoch
         do {
             let data = try await client.call("GET", path)
             let v = try client.decode(T.self, data)
+            guard started == epoch else { throw CancellationError() }   // unpaired meanwhile: keep nothing
             if keep { api.remember(path, data: data) }           // only after it decoded
             return .success(v)
         } catch {
@@ -219,9 +227,11 @@ final class TextsStore: ObservableObject {
     /// One thread: its detail and the newest page of messages. Marks it read.
     func loadThread(_ id: String) async {
         let path = "/app/threads/\(id.pathSafe)"
+        let started = epoch
         async let d = fetch(path, TextsThreadDetail.self, keep: false)
         async let m = fetch(path + "/messages?limit=\(Self.pageSize)", TextsList<TextsMessage>.self, keep: false)
         let (rd, rm) = await (d, m)
+        guard started == epoch else { return }
         switch rd {
         case .success(let v):
             if details[id] != v { withAnimation(Motion.standard) { details[id] = v } }
@@ -357,10 +367,19 @@ final class TextsStore: ObservableObject {
     }
 
     func reject(_ d: TextsDraft) async {
-        let ok = await act("draft.\(d.id)") {
+        var failure: Error?
+        let ok = await act("draft.\(d.id)", failed: { failure = $0 }) {
             _ = try await client.call("POST", "/app/drafts/\(d.id.pathSafe)/reject", json: [:], reason: "Reject the draft to \(d.title)")
         }
-        guard ok else { return }
+        guard ok else {
+            // 409 not_pending: approved, sent or expired elsewhere. The toast says so; the card leaves and the thread
+            // shows what really happened.
+            if Self.code(failure) == "not_pending" {
+                removeDraft(d.id)
+                await reloadAfterAction(thread: d.threadID)
+            }
+            return
+        }
         removeDraft(d.id)
         toaster.show("Draft rejected. Nothing was sent.")
         await reloadAfterAction(thread: d.threadID)
