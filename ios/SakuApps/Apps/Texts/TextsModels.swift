@@ -757,7 +757,6 @@ enum TextsWords {
         case "task_expired": return "The task's deadline passed"
         case "task_inactive", "no_active_task": return "No running task for this thread"
         case "task_thread_mismatch", "ladder_task_mismatch": return "Doesn't match this thread's task"
-        case "claims_brandon": return "Sounds as if you wrote it yourself"
         case "faceid_content": return "Price, time, service or link: only this app can approve it"
         case "first_contact_text": return "First text to this number"
         case "disclosure_not_in_text": return "First assistant text must say it is an assistant"
@@ -766,7 +765,10 @@ enum TextsWords {
         case "terms_in_holding": return "Mentions terms while the thread is on hold"
         case "guard_error", "scan_error", "bookable_error": return "The safety check hit an error, so it was held"
         case "unknown_warning": return "The server asked for a check before sending"
-        default: return pretty(r)
+        default:
+            // The guard's "claims to be the owner" code carries the owner's name: matched by prefix, never spelled here.
+            if r.hasPrefix("claims_") { return "Sounds as if you wrote it yourself" }
+            return pretty(r)
         }
     }
 

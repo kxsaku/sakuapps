@@ -448,7 +448,7 @@ final class TextsStore: ObservableObject {
     }
 
     /// Confirm the repeated-back brief. Face ID. The body `{"version": N}` names the brief on screen and is inside
-    /// the signature, so the server starts exactly what Brandon read; 409 task_changed means it moved on: re-read and
+    /// the signature, so the server starts exactly what the owner read; 409 task_changed means it moved on: re-read and
     /// show the new brief, nothing is started.
     func confirm(_ t: TextsTask) async {
         let who = t.name ?? t.threadID.flatMap { thread($0)?.title } ?? "this client"
