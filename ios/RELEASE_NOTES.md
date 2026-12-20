@@ -32,7 +32,7 @@
 - SakuWoL Home Screen and Lock Screen widgets (read only).
 - SakuWoL first-time setup: after choosing a PIN, a one-time setup code arrives as a notification (stops anyone else on the network from claiming the app first).
 
-## Dec 20 2026 (branch texts-app, not released)
+## Dec 20 2026
 - New app: SakuTexts, the tenth app. The phone side of Saku Texts, the assistant that texts your IT clients: every conversation with its mode, pause state and waiting drafts; a status header (paused banner with Resume, carrier-registration notice, Twilio / Mac / assistant health).
 - Conversations: client texts shown as plain text only, delivery status and guard reasons on every text you or Claude sent, waiting drafts with Approve, Edit and Reject, sending by hand with the guard's warnings and a Send anyway, the mode (Draft / Handle routine / Delegated task), pause and resume, and the task brief with every price in digits and Confirm or Stop.
 - Drafts and Tasks lists, and a new-number screen.
@@ -40,3 +40,5 @@
 - Notifications from Saku Texts (topic saku-texts) show in the inbox under SakuTexts, and tapping one opens the conversation, draft or task.
 - Bills: jobs waiting to be billed, with every line and the total in dollars; Confirm and send invoice (Face ID), Mark paid with how it was paid (Face ID) and Void (Face ID); invoiced and paid lists. A notification can open a bill directly.
 - Unknown numbers: texts from numbers that aren't contacts, shown as plain text, with Add as contact (Face ID) to start a conversation.
+- SakuTexts follows the final server contract: confirming a task sends the version of the brief you read inside the Face ID signature, and if the brief changed in between nothing starts and the new brief is shown; Unpair revokes this phone on the server before deleting its key (and still unpairs locally when the server can't be reached).
+- SakuTexts: every refused approve or send now explains itself in plain words (already handled, expired, client wrote again, guard reasons, number not approved, wrong channel, and whether a failed send is being retried so you don't resend); drafts marked Face ID only say so; voicemail transcripts carry a "Caller ID unverified" label; canceled and expired drafts never show.

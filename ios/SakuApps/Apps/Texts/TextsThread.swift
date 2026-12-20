@@ -408,6 +408,13 @@ struct TextsBubble: View {
                     }
                 }
                 meta
+                if message.callerIDUnverified {
+                    // Voicemail transcripts: the number comes from the phone network and can be spoofed.
+                    Label("Caller ID unverified", systemImage: "recordingtape")
+                        .font(Type_.caption).foregroundStyle(Palette.warn)
+                        .padding(.horizontal, 4)
+                        .accessibilityLabel("Voicemail. Caller ID unverified.")
+                }
                 if !message.guardReasons.isEmpty {
                     TextsReasons(codes: message.guardReasons, tone: problem ? .bad : .warn)
                         .frame(maxWidth: 280, alignment: out ? .trailing : .leading)

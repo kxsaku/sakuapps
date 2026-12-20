@@ -119,6 +119,11 @@ struct TextsDraftCard: View {
                 }
             }
             if !draft.reasons.isEmpty { TextsReasons(codes: draft.reasons) }
+            if draft.needsFaceID {
+                Label("Face ID only. Notifications don't offer a one-tap send for this one.", systemImage: "lock")
+                    .font(Type_.caption).foregroundStyle(Palette.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             buttons
         }
         .padding(Space.l)
@@ -157,6 +162,15 @@ struct TextsDraftCard: View {
         }
     }
 
+    private var approveTitle: String {
+        switch (!draft.prices.isEmpty, !draft.slots.isEmpty) {
+        case (true, true): return "Approve price and time"
+        case (true, false): return "Approve price and send"
+        case (false, true): return "Approve time and send"
+        default: return "Approve and send"
+        }
+    }
+
     private var buttons: some View {
         VStack(spacing: Space.s) {
             Button {
@@ -166,7 +180,7 @@ struct TextsDraftCard: View {
                     }
                 }
             } label: {
-                TextsBusyLabel(title: draft.hasMoneyOrDate ? "Approve price and time" : "Approve and send", symbol: "faceid", busy: busy)
+                TextsBusyLabel(title: approveTitle, symbol: "faceid", busy: busy)
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(busy)

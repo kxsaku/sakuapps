@@ -111,8 +111,36 @@ final class TextsStore: ObservableObject {
         }
     }
 
-    /// Forget this phone's pairing (local only: the server keeps the device until it is revoked there).
-    func unpair() {
+    /// Unpair: the server revokes this phone's session token and key first (POST /app/devices/self/revoke, bearer
+    /// only, no Face ID: it must work even when the key is gone), then the Keychain items go. A dead token (401)
+    /// counts as already unpaired; if the server can't be reached the phone still forgets everything and says how
+    /// to revoke it on docker-host.
+    func unpair() async {
+        guard !busy.contains("unpair") else { return }
+        busy.insert("unpair")
+        defer { busy.remove("unpair") }
+        var note: String?
+        if TextsAuth.token != nil, !Demo.isOn {
+            do {
+                _ = try await client.call("POST", "/app/devices/self/revoke", timeout: 10)
+            } catch TextsError.repair(_) {
+                // 401: the server had already dropped this session.
+            } catch is CancellationError {
+                note = "Unpaired on this iPhone only. Revoke it on docker-host: saku-texts list-devices, then revoke-device."
+            } catch {
+                let why = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                note = "Saku Texts couldn't be reached (\(why)). Unpaired on this iPhone only: revoke it on docker-host with saku-texts revoke-device."
+            }
+        }
+        forgetLocally()
+        if let note {
+            toaster.show(note, tone: .warn, seconds: 9)
+        } else {
+            toaster.show("This iPhone is unpaired. Its session and key no longer work on the server.", tone: .ok)
+        }
+    }
+
+    private func forgetLocally() {
         TextsAuth.forget()
         api.forgetSnapshots()
         status = nil; threads = nil; drafts = nil; tasks = nil
@@ -149,7 +177,9 @@ final class TextsStore: ObservableObject {
         case .failure(let e): firstError = firstError ?? e
         }
         switch rd {
-        case .success(let v): if v.items != drafts { withAnimation(Motion.standard) { drafts = v.items } }
+        case .success(let v):
+            let live = v.items.filter { $0.isLive() }
+            if live != drafts { withAnimation(Motion.standard) { drafts = live } }
         case .failure(let e): firstError = firstError ?? e
         }
         switch rk {
@@ -200,7 +230,7 @@ final class TextsStore: ObservableObject {
         }
         switch rm {
         case .success(let v):
-            merge(id, newest: v.items)
+            merge(id, newest: v.items.filter { !$0.hiddenInThread })
             if v.items.count < Self.pageSize { historyDone.insert(id) }
             threadErrors[id] = nil
         case .failure(let e): threadFailed(id, e)
@@ -217,9 +247,9 @@ final class TextsStore: ObservableObject {
         switch await fetch(path, TextsList<TextsMessage>.self, keep: false) {
         case .success(let v):
             let known = Set((messages[id] ?? []).map(\.id))
-            let older = v.items.filter { !known.contains($0.id) }
+            let older = v.items.filter { !known.contains($0.id) && !$0.hiddenInThread }
             messages[id] = older + (messages[id] ?? [])
-            if v.items.count < Self.pageSize || older.isEmpty { historyDone.insert(id) }
+            if v.items.count < Self.pageSize || v.items.allSatisfy({ known.contains($0.id) }) { historyDone.insert(id) }
         case .failure(let e): report(e)
         }
     }
@@ -274,7 +304,7 @@ final class TextsStore: ObservableObject {
 
     /// Runs one action with its button held, errors reported. Returns false when it failed or was cancelled.
     @discardableResult
-    private func act(_ key: String, _ work: () async throws -> Void) async -> Bool {
+    private func act(_ key: String, failed: (Error) -> Void = { _ in }, _ work: () async throws -> Void) async -> Bool {
         guard !busy.contains(key) else { return false }
         busy.insert(key)
         defer { busy.remove(key) }
@@ -283,17 +313,22 @@ final class TextsStore: ObservableObject {
             return true
         } catch {
             report(error)
+            failed(error)
             return false
         }
     }
 
-    /// Approve a draft as written, or with `edited` text. Face ID.
+    private static func code(_ e: Error?) -> String? { (e as? TextsError)?.serverCode }
+
     /// Approve a draft as written, or with `edited` text. Face ID. Returns the reply (nil on error); a WARN reply
-    /// changes nothing yet: the caller shows the warnings and calls again with `override: true`.
+    /// changes nothing yet: the caller shows the warnings and calls again with `override: true`
+    /// (body field `override_warnings`). Error replies (API-APP.md) are toasted by `act`; here they only decide
+    /// what to reload: a send failure or an already-handled draft leaves the list, a changed thread is re-read.
     @discardableResult
     func approve(_ d: TextsDraft, edited: String? = nil, override: Bool = false) async -> TextsSendReply? {
         var reply: TextsSendReply?
-        let ok = await act("draft.\(d.id)") {
+        var failure: Error?
+        let ok = await act("draft.\(d.id)", failed: { failure = $0 }) {
             var json: [String: Any] = [:]
             if let edited { json["body"] = edited }
             if override { json["override_warnings"] = true }
@@ -302,7 +337,18 @@ final class TextsStore: ObservableObject {
             let data = try await client.call("POST", "/app/drafts/\(d.id.pathSafe)/approve", json: json, signed: true, reason: reason)
             reply = try client.decode(TextsSendReply.self, data)
         }
-        guard ok, let reply else { return nil }
+        if !ok {
+            switch Self.code(failure) {
+            case "send_failed", "not_pending", "expired":
+                removeDraft(d.id)
+                await reloadAfterAction(thread: d.threadID)
+            case "thread_changed", "blocked", "no_thread":
+                await reloadAfterAction(thread: d.threadID)
+            default: break
+            }
+            return nil
+        }
+        guard let reply else { return nil }
         if reply.outcome == "WARN" { return reply }
         announce(reply, to: d.title)
         if reply.outcome != "BLOCK" { removeDraft(d.id) }
@@ -323,8 +369,9 @@ final class TextsStore: ObservableObject {
     /// Manual send. Returns the server's reply (SEND / BLOCK / WARN) or nil on error. Face ID.
     func send(thread id: String, body: String, override: Bool = false) async -> TextsSendReply? {
         var reply: TextsSendReply?
+        var failure: Error?
         let name = thread(id)?.title ?? "this contact"
-        await act("send.\(id)") {
+        await act("send.\(id)", failed: { failure = $0 }) {
             var json: [String: Any] = ["body": body]
             if override { json["override_warnings"] = true }
             let data = try await client.call("POST", "/app/threads/\(id.pathSafe)/send", json: json, signed: true,
@@ -333,6 +380,9 @@ final class TextsStore: ObservableObject {
         }
         if let reply, reply.outcome != "WARN" {
             if reply.outcome != "BLOCK" { announce(reply, to: name) }
+            await reloadAfterAction(thread: id)
+        } else if Self.code(failure) == "send_failed" {
+            // The text exists on the server (Failed, or waiting for its one retry): show it in the thread.
             await reloadAfterAction(thread: id)
         }
         return reply
@@ -397,16 +447,39 @@ final class TextsStore: ObservableObject {
         if let id { await reloadAfterAction(thread: id) } else { await refresh(loud: false) }
     }
 
-    /// Confirm the repeated-back brief. Face ID.
+    /// Confirm the repeated-back brief. Face ID. The body `{"version": N}` names the brief on screen and is inside
+    /// the signature, so the server starts exactly what Brandon read; 409 task_changed means it moved on: re-read and
+    /// show the new brief, nothing is started.
     func confirm(_ t: TextsTask) async {
         let who = t.name ?? t.threadID.flatMap { thread($0)?.title } ?? "this client"
-        let ok = await act("task.\(t.id)") {
-            _ = try await client.call("POST", "/app/tasks/\(t.id.pathSafe)/confirm", signed: true,
-                                      reason: "Start the task with \(who)")
+        guard let version = t.version else {
+            // A brief without its version can't be confirmed: fetch it again so the next tap has one.
+            toaster.show("Reloading the brief first. Check it and tap Confirm again.", tone: .warn)
+            await reloadTask(t)
+            return
         }
-        guard ok else { return }
+        var failure: Error?
+        let ok = await act("task.\(t.id)", failed: { failure = $0 }) {
+            _ = try await client.call("POST", "/app/tasks/\(t.id.pathSafe)/confirm", json: ["version": version],
+                                      signed: true, reason: "Start the task with \(who)")
+        }
+        guard ok else {
+            switch Self.code(failure) {
+            case "task_changed":
+                await reloadTask(t)
+            case "not_pending", "expired", "no_task":
+                removeTask(t.id)
+                await reloadTask(t)
+            default: break
+            }
+            return
+        }
         toaster.show("Task confirmed. Claude starts with \(who).", tone: .ok)
         removeTask(t.id)
+        if let th = t.threadID { await reloadAfterAction(thread: th) } else { await refresh(loud: false) }
+    }
+
+    private func reloadTask(_ t: TextsTask) async {
         if let th = t.threadID { await reloadAfterAction(thread: th) } else { await refresh(loud: false) }
     }
 
@@ -555,9 +628,10 @@ final class TextsStore: ObservableObject {
     private func announce(_ r: TextsSendReply, to name: String) {
         switch r.outcome {
         case "SEND" where !r.ok:
-            // The guard passed but the carrier / Mac send failed: the text shows as Failed in the thread.
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
-            toaster.show("The send to \(name) failed. It shows as Failed in the conversation.", tone: .bad, seconds: 7)
+            // The guard passed but the carrier / Mac send failed (or waits for its one retry).
+            let e = TextsError.server(status: 409, code: "send_failed", detail: r.detail)
+            UINotificationFeedbackGenerator().notificationOccurred(e.tone == .warn ? .warning : .error)
+            toaster.show("\(name): " + TextsError.sendFailed(r.detail), tone: e.tone, seconds: 8)
         case "SEND":
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             toaster.show("Sent to \(name).", tone: .ok)
@@ -568,12 +642,15 @@ final class TextsStore: ObservableObject {
             let why = r.warnings.map(TextsWords.reason).joined(separator: ". ")
             toaster.show("Not sent: " + (why.isEmpty ? (r.detail ?? "the guard blocked it") : why) + ".", tone: .bad, seconds: 8)
         case "DRAFT":
-            toaster.show("Kept as a draft: " + r.warnings.map(TextsWords.reason).joined(separator: ". "), tone: .warn, seconds: 7)
+            let why = r.warnings.map(TextsWords.reason).joined(separator: ". ")
+            toaster.show("Kept as a draft" + (why.isEmpty ? ". Approve it from Drafts." : ": " + why + "."), tone: .warn, seconds: 7)
         default:
             if !r.warnings.isEmpty {
                 toaster.show(r.warnings.map(TextsWords.reason).joined(separator: ". "), tone: .warn, seconds: 6)
             } else if r.ok {
                 toaster.show("Done.", tone: .ok)
+            } else {
+                toaster.show("Saku Texts didn't confirm the send (\(r.detail ?? (r.outcome.isEmpty ? "no outcome" : r.outcome))). Check the conversation before resending.", tone: .warn, seconds: 7)
             }
         }
     }
@@ -606,8 +683,10 @@ final class TextsStore: ObservableObject {
                 return
             }
         }
-        UINotificationFeedbackGenerator().notificationOccurred(.error)
-        toaster.show((error as? LocalizedError)?.errorDescription ?? error.localizedDescription, tone: .bad, seconds: 7)
+        let tone = (error as? TextsError)?.tone ?? .bad
+        UINotificationFeedbackGenerator().notificationOccurred(tone == .warn ? .warning : .error)
+        let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        toaster.show(text.isEmpty ? "Something went wrong. Nothing was changed on this iPhone." : text, tone: tone, seconds: 8)
     }
 
     // MARK: deep links

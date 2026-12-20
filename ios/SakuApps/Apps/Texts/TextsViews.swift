@@ -489,16 +489,17 @@ private struct TextsMenu: View {
             Button { Task { await store.refresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
             Divider()
             Button(role: .destructive) { confirmUnpair = true } label: { Label("Unpair this iPhone", systemImage: "iphone.slash") }
+                .disabled(store.isBusy("unpair"))
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold)).foregroundStyle(Palette.text2)
                 .frame(width: 36, height: 36)
         }
         .accessibilityLabel("Options")
         .confirmationDialog("Unpair this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
-            Button("Unpair", role: .destructive) { store.unpair() }
+            Button("Unpair", role: .destructive) { Task { await store.unpair() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The Face ID key and session are deleted from this phone. Pairing again needs a new code from saku-texts pair. Revoke the old device on the server too.")
+            Text("The server stops accepting this iPhone, then its Face ID key and session are deleted here. Pairing again needs a new code from saku-texts pair.")
         }
     }
 }

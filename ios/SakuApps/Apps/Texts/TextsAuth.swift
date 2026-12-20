@@ -109,8 +109,8 @@ enum TextsError: LocalizedError, Equatable {
     case faceIDRequired
     case faceIDCancelled
     case faceID(String)
-    /// Any other error reply; `detail` is plain text from the server.
-    case server(status: Int, code: String, detail: String?)
+    /// Any other error reply; `detail` is plain text from the server, `warnings` are guard codes (409 blocked).
+    case server(status: Int, code: String, detail: String?, warnings: [String] = [])
     case offline(String)
     case decoding(String)
     case local(String)
@@ -121,16 +121,57 @@ enum TextsError: LocalizedError, Equatable {
         case .faceIDRequired: return "This needs Face ID."
         case .faceIDCancelled: return "Face ID was cancelled. Nothing was sent."
         case .faceID(let m): return m
-        case .server(let status, let code, let detail):
-            if let d = detail, !d.isEmpty { return d }
-            return TextsError.words(code) ?? "Saku Texts answered \(status)\(code.isEmpty ? "" : " (\(code))")."
+        case .server(let status, let code, let detail, let warnings):
+            return TextsError.describe(status: status, code: code, detail: detail, warnings: warnings)
         case .offline(let m): return m
         case .decoding(let m): return "Unexpected reply from Saku Texts (\(m))."
         case .local(let m): return m
         }
     }
 
-    /// Known error codes as sentences; unknown codes fall back to the status line.
+    /// The toast for an error reply. Never blank: known codes read as sentences, a send failure says whether to
+    /// resend, guard blocks list their reasons, and anything else shows the server's detail or the code in words.
+    static func describe(status: Int, code: String, detail: String?, warnings: [String]) -> String {
+        let d = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch code {
+        case "send_failed":
+            return sendFailed(d)
+        case "blocked":
+            let why = warnings.map(TextsWords.reason).joined(separator: ". ")
+            return why.isEmpty ? "Not sent: the guard blocked it." : "Not sent: \(why)."
+        default:
+            break
+        }
+        if let w = words(code) { return w }
+        if !d.isEmpty { return d }
+        if !code.isEmpty { return "Saku Texts couldn't do that (\(TextsWords.pretty(code).lowercased()))." }
+        switch status {
+        case 404: return "Not found. It may have been handled somewhere else."
+        case 500...: return "Saku Texts hit an error (\(status)). Try again in a moment."
+        default: return "Saku Texts answered \(status)."
+        }
+    }
+
+    /// 409 send_failed detail -> what happened and whether to resend (API-APP.md "Send-failure detail values").
+    static func sendFailed(_ detail: String?) -> String {
+        let d = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if d.hasPrefix("retry_scheduled") {
+            return "The carrier didn't take it this time. Saku Texts tries once more in about a minute, so don't resend."
+        }
+        if d.hasPrefix("unknown_outcome") {
+            return "It may already have gone out. Saku Texts is checking with the carrier and tells you if it didn't, so don't resend."
+        }
+        if d == "channel_not_configured" {
+            return "Not sent: that channel isn't set up on the server. It shows as Failed in the conversation."
+        }
+        let shown = (d.isEmpty || d == "error") ? "" : " (\(d))"
+        return "The send failed\(shown). It shows as Failed in the conversation."
+    }
+
+    /// The server's error code, when this is an error reply.
+    var serverCode: String? { if case .server(_, let code, _, _) = self { return code } else { return nil } }
+
+    /// Known error codes as sentences; unknown codes fall back to the detail or the status line.
     static func words(_ code: String) -> String? {
         switch code {
         case "bad_code", "invalid_code", "code_invalid": return "That pairing code isn't right. Check it, or run saku-texts pair again."
@@ -141,17 +182,30 @@ enum TextsError: LocalizedError, Equatable {
             return "The Face ID signature was refused. Check the iPhone's clock is set automatically; if this keeps happening, pair again."
         case "unauthorized": return "This iPhone needs to be paired with Saku Texts again."
         case "blocked": return "Not sent: the guard blocked it."
-        case "not_pending": return "This was already handled somewhere else."
+        case "not_pending": return "Already handled: it was approved, rejected or expired elsewhere. Nothing new was sent."
         case "faceid_required": return "This needs Face ID in the Texts app."
-        case "bad_body": return "The text is empty or too long."
+        case "bad_body": return "Not sent: the text is empty or longer than 1,600 characters."
+        case "bad_request": return "The request was incomplete. Refresh and try again."
         case "no_thread": return "That conversation doesn't exist any more."
+        case "no_contact": return "That contact doesn't exist any more."
         case "bad_mode": return "Unknown mode."
         case "floor_above_start": return "The lowest price is above the start price. Fix the brief first."
+        case "task_changed": return "The brief changed since you opened it. Nothing was started: check the new brief and confirm again."
         case "no_task": return "That task doesn't exist any more."
         case "bad_number": return "That phone number isn't valid."
         case "not_found": return "Not found. It may have been handled somewhere else."
-        case "draft_expired", "expired": return "This draft expired."
-        case "thread_changed": return "The conversation changed since this was written. Check the latest texts first."
+        case "draft_expired", "expired": return "This expired before it was approved. Nothing was sent."
+        case "thread_changed": return "The client wrote again since this was drafted. Nothing was sent: read the new texts first."
+        case "recipient_not_approved": return "Not sent: this number isn't approved for texting yet. Approve it first; the text waits as a draft."
+        case "wrong_channel": return "Not sent: the business number can't text a personal contact. Use the Mac channel."
+        case "needs_review": return "Not sent: the guard wants you to look at it first. Check the warnings and send again."
+        case "opted_out", "suppressed": return "Not sent: this number has opted out (STOP)."
+        case "no_consent": return "Not sent: there is no texting consent from this contact."
+        case "campaign_not_approved": return "Not sent: the business number's carrier registration isn't approved yet."
+        case "channel_not_configured": return "Not sent: that channel isn't set up on the server."
+        case "billing_not_configured": return "Stripe isn't set up on the server, so no invoice was sent."
+        case "bad_via", "forbidden": return "Saku Texts refused this from the app."
+        case "internal_error", "error": return "Saku Texts hit an error. Try again in a moment."
         case "paused": return "Texting is paused."
         case "rate_limited": return "Too many requests. Wait a moment."
         default: return nil
@@ -159,6 +213,18 @@ enum TextsError: LocalizedError, Equatable {
     }
 
     var isCancel: Bool { self == .faceIDCancelled }
+
+    /// Toast colour: "check again / don't resend" answers are warnings, the rest are failures.
+    var tone: Tone {
+        guard case .server(_, let code, let detail, _) = self else { return .bad }
+        switch code {
+        case "task_changed", "thread_changed", "not_pending", "expired", "needs_review": return .warn
+        case "send_failed":
+            let d = detail ?? ""
+            return d.hasPrefix("retry_scheduled") || d.hasPrefix("unknown_outcome") ? .warn : .bad
+        default: return .bad
+        }
+    }
 }
 
 // MARK: - HTTP
@@ -239,9 +305,10 @@ final class TextsClient {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let code = (obj?["error"] as? String) ?? ""
         let detail = obj?["detail"] as? String               // FastAPI may also put a list here: ignored
+        let warnings = (obj?["warnings"] as? [Any])?.compactMap { $0 as? String } ?? []
         if http.statusCode == 401 { throw TextsError.repair(detail) }
         if http.statusCode == 403, code == "faceid_required" { throw TextsError.faceIDRequired }
-        throw TextsError.server(status: http.statusCode, code: code, detail: detail)
+        throw TextsError.server(status: http.statusCode, code: code, detail: detail, warnings: warnings)
     }
 
     func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {

@@ -62,11 +62,12 @@ enum TextsDemo {
     }
 
     private static func message(_ id: Int, _ dir: String, _ body: String, status: String, origin: String, at: Double,
-                                reasons: [String] = [], media: [[String: Any]] = []) -> [String: Any] {
+                                reasons: [String] = [], media: [[String: Any]] = [], unverified: Bool = false) -> [String: Any] {
         var m: [String: Any] = ["id": id, "direction": dir, "body": body, "status": status, "origin": origin]
         m["created_at"] = ago(at)
         m["guard_reasons"] = reasons
         m["media"] = media
+        m["caller_id_unverified"] = unverified
         m["draft_expires_at"] = NSNull()
         return m
     }
@@ -79,6 +80,7 @@ enum TextsDemo {
                 message(301, "in", "Hi, this is Dana from the bakery. Our receipt printer stopped working again.", status: "received", origin: "inbound", at: 7 * 86_400),
                 message(302, "out", "The visit would be about $90.", status: "blocked", origin: "worker", at: 7 * 86_400 - 120, reasons: ["unlisted_amount"]),
                 message(303, "out", "Hi Dana, this is Alex. On-site visits are $75 per hour. I can come Friday between 2 and 4 PM. Does that work?", status: "delivered", origin: "app", at: 7 * 86_400 - 600),
+                message(310, "in", "Voicemail: Hi, it's Dana from the bakery again. The receipt printer is jammed, call me back when you can.", status: "received", origin: "inbound", at: 1_500, unverified: true),
                 message(304, "in", "Friday is tough. Can you come Saturday morning instead? The printer is still jammed.", status: "received", origin: "inbound", at: 900, media: [photo]),
                 message(305, "in", "Also the card reader beeps twice now", status: "received", origin: "inbound", at: 240),
                 message(306, "out", "Saturday works. Alex can be there at 10:00 AM.", status: "draft", origin: "worker", at: 200),

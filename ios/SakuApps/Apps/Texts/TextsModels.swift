@@ -325,12 +325,18 @@ struct TextsMessage: Decodable, Identifiable, Equatable {
     var createdAt: Date?
     var media: [TextsMedia]
     var guardReasons: [String]
+    /// Voicemail transcripts: the caller's number comes from the phone network and can be faked.
+    var callerIDUnverified: Bool
     var draftExpiresAt: Date?
+    /// Server-side error code on the row (e.g. "edited" on a canceled draft that became a new approved text).
+    var error: String?
 
     init(id: String, direction: String, body: String, status: String, origin: String, createdAt: Date?,
-         media: [TextsMedia] = [], guardReasons: [String] = [], draftExpiresAt: Date? = nil) {
+         media: [TextsMedia] = [], guardReasons: [String] = [], callerIDUnverified: Bool = false,
+         draftExpiresAt: Date? = nil, error: String? = nil) {
         self.id = id; self.direction = direction; self.body = body; self.status = status; self.origin = origin
-        self.createdAt = createdAt; self.media = media; self.guardReasons = guardReasons; self.draftExpiresAt = draftExpiresAt
+        self.createdAt = createdAt; self.media = media; self.guardReasons = guardReasons
+        self.callerIDUnverified = callerIDUnverified; self.draftExpiresAt = draftExpiresAt; self.error = error
     }
 
     init(from decoder: Decoder) throws {
@@ -346,10 +352,15 @@ struct TextsMessage: Decodable, Identifiable, Equatable {
         createdAt = c.txDate("created_at")
         media = c.txList(TextsMedia.self, "media")
         guardReasons = c.txStrings("guard_reasons")
+        callerIDUnverified = c.txBool("caller_id_unverified")
         draftExpiresAt = c.txDate("draft_expires_at")
+        error = c.txString("error").flatMap { $0.isEmpty ? nil : $0 }
     }
 
     var outbound: Bool { direction == "out" }
+    /// Canceled rows never show in a conversation: a rejected draft, or a draft whose edited text went out as a new
+    /// message (error "edited"). The server already leaves them out of /messages; this is the client-side backstop.
+    var hiddenInThread: Bool { status == "canceled" || status == "cancelled" || error == "edited" }
 }
 
 // MARK: - Drafts
@@ -414,8 +425,10 @@ struct TextsDraft: Decodable, Identifiable, Equatable {
     }
 
     var title: String { (name?.isEmpty == false ? name : nil) ?? "Client #\(threadID)" }
-    /// Prices, dates or other things only the Face ID app may approve (PLAN 15.1).
-    var hasMoneyOrDate: Bool { needsFaceID || !prices.isEmpty || !slots.isEmpty }
+    /// The draft names a price or a time: the approve button says so.
+    var hasMoneyOrDate: Bool { !prices.isEmpty || !slots.isEmpty }
+    /// Expired drafts can't be approved; the server leaves them out of /drafts, this hides one that expires on screen.
+    func isLive(now: Date = Date()) -> Bool { expiresAt.map { $0 > now } ?? true }
 }
 
 // MARK: - Bills
@@ -724,8 +737,35 @@ enum TextsWords {
         case "rude": return "Tone check flagged it"
         case "leaks_private": return "May reveal private information"
         case "impersonation": return "May sound like someone else"
-        case "contact_not_approved", "new_recipient": return "New number: approve texting it first"
+        case "contact_not_approved", "new_recipient", "recipient_not_approved": return "New number: approve texting it first"
+        case "wrong_channel": return "The business number can't text a personal contact. Use the Mac channel"
         case "expired": return "Expired"
+        case "quiet_hours", "quiet_hours_no_window", "quiet_holding": return "Outside the contact's daytime hours"
+        case "cap_global_day", "cap_thread_day", "cap_thread_hour", "cap_in_a_row", "per_thread_day_no_task":
+            return "Daily or hourly text limit reached"
+        case "url_not_allowed": return "Contains a link that is not allowed"
+        case "contains_phone_number", "phone_number": return "Contains a phone number"
+        case "unlisted_percent", "discount_words", "half_off": return "Uses discount wording that is not in the brief"
+        case "price_below_ladder": return "Price is below the lowest price in the brief"
+        case "price_invalid": return "A price couldn't be read"
+        case "unit_mismatch": return "Price unit doesn't match the brief"
+        case "unknown_service": return "Names a service that isn't on the price list"
+        case "slot_in_past": return "Offers a time that has already passed"
+        case "slot_invalid": return "A time couldn't be read"
+        case "slot_without_task": return "Offers a time without a task brief"
+        case "date_time", "relative_date_queued": return "Mentions a date or time"
+        case "task_expired": return "The task's deadline passed"
+        case "task_inactive", "no_active_task": return "No running task for this thread"
+        case "task_thread_mismatch", "ladder_task_mismatch": return "Doesn't match this thread's task"
+        case "claims_brandon": return "Sounds as if you wrote it yourself"
+        case "faceid_content": return "Price, time, service or link: only this app can approve it"
+        case "first_contact_text": return "First text to this number"
+        case "disclosure_not_in_text": return "First assistant text must say it is an assistant"
+        case "location_word": return "Mentions a place"
+        case "squeezed_leet": return "Hidden or disguised wording"
+        case "terms_in_holding": return "Mentions terms while the thread is on hold"
+        case "guard_error", "scan_error", "bookable_error": return "The safety check hit an error, so it was held"
+        case "unknown_warning": return "The server asked for a check before sending"
         default: return pretty(r)
         }
     }
