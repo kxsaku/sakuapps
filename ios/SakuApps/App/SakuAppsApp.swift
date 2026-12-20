@@ -13,6 +13,7 @@ struct SakuAppsApp: App {
         LearnDemo.install()
         SpoofDemo.install()
         WolDemo.install()
+        TextsDemo.install()
         NotifyDemo.install()
         // Images loaded with AsyncImage go through URLSession.shared; serve those from the demo too.
         if Demo.isOn { URLProtocol.registerClass(DemoURLProtocol.self) }

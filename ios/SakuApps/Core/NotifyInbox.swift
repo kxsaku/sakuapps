@@ -56,7 +56,10 @@ final class NotifyStore: ObservableObject {
         let rows = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap {
             try? JSONDecoder().decode(NMessage.self, from: Data($0.utf8))
         }.filter { $0.event == "message" }
-        return rows.sorted { $0.time > $1.time }
+        // Several topics are read together; a message id appears once.
+        var seen = Set<String>()
+        let unique = rows.filter { seen.insert($0.id).inserted }
+        return unique.sorted { $0.time > $1.time }
     }
 
     var isSetUp: Bool { Demo.isOn || Keychain.get(Self.tokenKey) != nil }
@@ -81,30 +84,54 @@ final class NotifyStore: ObservableObject {
         UserDefaults.standard.set(lastSeen, forKey: "notify.lastSeen")
     }
 
+    /// Topics the inbox reads. "saku-apps" is required (its errors show); the others are optional extras whose
+    /// failures are ignored, so one topic can never empty the whole inbox. saku-texts = SakuTexts (tag "texts").
+    static let topics = ["saku-apps", "saku-texts"]
+
     func load() async {
         let server = Demo.isOn ? Self.demoServer : (Keychain.get(Self.serverKey) ?? "")
         let token = Demo.isOn ? "demo" : (Keychain.get(Self.tokenKey) ?? "")
-        guard !server.isEmpty, !token.isEmpty, let url = URL(string: server + "/saku-apps/json?poll=1&since=7d") else { return }
+        guard !server.isEmpty, !token.isEmpty else { return }
+        async let main = fetch(server, token, Self.topics[0])
+        async let extra = fetch(server, token, Self.topics[1])
+        let (m, x) = await (main, extra)
+        if m.cancelled { return }
+        if m.failed {
+            error = "Can't reach the notifications server. Check Wi-Fi or Tailscale."
+            return
+        }
+        guard m.code == 200, var data = m.data else {
+            error = m.code == 401 || m.code == 403 ? "The notifications login was refused. Set it up again in SakuLaunch." : "Notifications server answered \(m.code)."
+            return
+        }
+        if x.code == 200, let more = x.data, !more.isEmpty {
+            data.append(0x0A)
+            data.append(more)
+        }
+        let rows = Self.parse(data)
+        SnapshotCache.shared.store(app: Self.snapshotApp, path: Self.snapshotPath, data: data)
+        if rows != messages {
+            withAnimation(Motion.standard) { messages = rows; error = nil }
+        } else if error != nil {
+            error = nil
+        }
+    }
+
+    private struct TopicReply { var data: Data?; var code = 0; var failed = false; var cancelled = false }
+
+    private func fetch(_ server: String, _ token: String, _ topic: String) async -> TopicReply {
+        guard let url = URL(string: server + "/" + topic + "/json?poll=1&since=7d") else { return TopicReply(failed: true) }
         var req = URLRequest(url: url)
         req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         do {
             let (data, resp) = try await session.data(for: req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200 else {
-                error = code == 401 || code == 403 ? "The notifications login was refused. Set it up again in SakuLaunch." : "Notifications server answered \(code)."
-                return
-            }
-            let rows = Self.parse(data)
-            SnapshotCache.shared.store(app: Self.snapshotApp, path: Self.snapshotPath, data: data)
-            if rows != messages {
-                withAnimation(Motion.standard) { messages = rows; error = nil }
-            } else if error != nil {
-                error = nil
-            }
+            return TopicReply(data: data, code: (resp as? HTTPURLResponse)?.statusCode ?? 0)
         } catch is CancellationError {
+            return TopicReply(cancelled: true)
         } catch let e as URLError where e.code == .cancelled {
+            return TopicReply(cancelled: true)
         } catch {
-            self.error = "Can't reach the notifications server. Check Wi-Fi or Tailscale."
+            return TopicReply(failed: true)
         }
     }
 }
@@ -269,6 +296,7 @@ enum NotifyDemo {
             ["id": "a3", "time": now - 9000, "event": "message", "title": "Download finished", "message": "Night Bus Home is in your library", "tags": ["music"], "priority": 3],
             ["id": "a4", "time": now - 90000, "event": "message", "title": "Instagram isn't connected", "message": "Clips are waiting to post there. Reconnect it in SakuClips settings.", "tags": ["clips"], "priority": 4],
             ["id": "a5", "time": now - 100000, "event": "message", "title": "Essay 3 due tomorrow", "message": "WRIT 110 · 11:59 PM", "tags": ["learn"], "priority": 3],
+            ["id": "a6", "time": now - 240, "event": "message", "title": "Dana Whitfield", "message": "Also the card reader beeps twice now", "tags": ["texts"], "priority": 4, "click": "sakuapps://texts/thread/3"],
         ]
         let body = rows.compactMap { try? JSONSerialization.data(withJSONObject: $0) }
             .map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")

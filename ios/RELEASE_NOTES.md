@@ -31,3 +31,11 @@
 - SakuWoL keeps working through bad connections: actions wait in an outbox and send by themselves when the server answers (wakes for 15 minutes, shutdowns for 2), a retry can never run an action twice, and wakes fall back to a backup path on the Pi when the server itself is off.
 - SakuWoL Home Screen and Lock Screen widgets (read only).
 - SakuWoL first-time setup: after choosing a PIN, a one-time setup code arrives as a notification (stops anyone else on the network from claiming the app first).
+
+## Dec 20 2026 (branch texts-app, not released)
+- New app: SakuTexts, the tenth app. The phone side of Saku Texts, the assistant that texts your IT clients: every conversation with its mode, pause state and waiting drafts; a status header (paused banner with Resume, carrier-registration notice, Twilio / Mac / assistant health).
+- Conversations: client texts shown as plain text only, delivery status and guard reasons on every text you or Claude sent, waiting drafts with Approve, Edit and Reject, sending by hand with the guard's warnings and a Send anyway, the mode (Draft / Handle routine / Delegated task), pause and resume, and the task brief with every price in digits and Confirm or Stop.
+- Drafts and Tasks lists, and a new-number screen.
+- Pairing once with an 8-digit code from saku-texts pair. A Face ID key on this phone signs every approval, send, mode change, resume and new number; reading and pausing never need Face ID.
+- Notifications from Saku Texts (topic saku-texts) show in the inbox under SakuTexts, and tapping one opens the conversation, draft or task.
+

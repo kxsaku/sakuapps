@@ -1,0 +1,532 @@
+import SwiftUI
+import UIKit
+
+/// SakuTexts: the phone side of saku-texts, the assistant that texts the owner's IT clients for them.
+/// Server: saku-texts on docker-host behind Caddy (texts.saku.local:9581). Contract: ~/saku-texts/API-APP.md.
+///
+/// Rules on this side:
+/// - Owner actions (approve, send, mode, resume, confirm a task, approve a contact, new thread) are signed with the
+///   Face ID key: one Face ID per action, nothing cached. Pause, reject and stop never need Face ID.
+/// - Client text is untrusted: shown with Text(verbatim:) only (no links, Markdown or data detectors).
+/// - The thread list and status are kept on disk for an instant open; messages stay in memory only.
+@MainActor
+final class TextsStore: ObservableObject {
+    static let host = "texts.saku.local"
+    static let origin = "https://\(TextsStore.host):9581"
+    let client = TextsClient(origin: TextsStore.origin)
+    var api: APIClient { client.api }
+    let toaster = Toaster()
+
+    enum Gate: Equatable {
+        case checking
+        /// Not paired yet, or the server refused the session (message says why).
+        case pair(String?)
+        case open
+        case unreachable(String)
+        var needsRetry: Bool { switch self { case .checking, .unreachable: return true; default: return false } }
+    }
+
+    enum Pane: String, CaseIterable, Identifiable { case threads, drafts, tasks; var id: String { rawValue } }
+
+    @Published var gate: Gate = .checking
+    @Published var pane: Pane = .threads
+    @Published private(set) var status: TextsStatus?
+    @Published private(set) var threads: [TextsThread]?
+    @Published private(set) var drafts: [TextsDraft]?
+    @Published private(set) var tasks: [TextsTask]?
+    @Published private(set) var details: [String: TextsThreadDetail] = [:]
+    @Published private(set) var messages: [String: [TextsMessage]] = [:]
+    /// Threads whose oldest message has been reached.
+    @Published private(set) var historyDone: Set<String> = []
+    @Published private(set) var threadErrors: [String: String] = [:]
+    /// Action keys in flight ("approve.12", "mode.4", "pause.global"...): their buttons wait, no double taps.
+    @Published private(set) var busy: Set<String> = []
+    /// Set by a deep link; TextsHome turns it into navigation.
+    @Published var route: TextsLink?
+
+    static let statusPath = "/app/status"
+    static let threadsPath = "/app/threads"
+    static let draftsPath = "/app/drafts"
+    static let tasksPath = "/app/tasks?status=pending_confirm"
+    static let pageSize = 50
+
+    private let flight = SingleFlight()
+    private var lastRefresh: Date?
+
+    init() {
+        if let d = api.peekData(Self.statusPath), let s = try? JSONDecoder().decode(TextsStatus.self, from: d) { status = s }
+        if let d = api.peekData(Self.threadsPath), let t = try? JSONDecoder().decode(TextsList<TextsThread>.self, from: d) {
+            threads = t.items
+        }
+        if TextsAuth.isPaired, threads != nil { gate = .open }
+    }
+
+    // MARK: derived
+
+    func thread(_ id: String) -> TextsThread? { details[id]?.thread ?? threads?.first { $0.id == id } }
+    func pendingDrafts(in threadID: String) -> [TextsDraft] { (drafts ?? []).filter { $0.threadID == threadID } }
+    func isBusy(_ key: String) -> Bool { busy.contains(key) }
+    var draftCount: Int { drafts?.count ?? status?.pendingDrafts ?? 0 }
+    var taskCount: Int { tasks?.count ?? status?.pendingTasks ?? 0 }
+
+    // MARK: open / pair
+
+    func enter() async {
+        if gate == .open {
+            if let t = lastRefresh, Date().timeIntervalSince(t) < 4 { return }
+            await refresh()
+        } else {
+            await start()
+        }
+    }
+
+    func start() async {
+        guard TextsAuth.isPaired else { gate = .pair(nil); return }
+        if gate != .open { gate = threads == nil ? .checking : .open }
+        await refresh(loud: false)
+    }
+
+    /// Returns an error to show under the code field, or nil once paired.
+    func pair(code: String) async -> String? {
+        let digits = code.filter(\.isNumber)
+        guard digits.count == 8 else { return "The code has 8 digits." }
+        do {
+            try await TextsAuth.pair(code: digits, client: client)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            toaster.show("This iPhone is paired.", tone: .ok)
+            gate = .checking
+            await refresh(loud: true)
+            return nil
+        } catch {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    /// Forget this phone's pairing (local only: the server keeps the device until it is revoked there).
+    func unpair() {
+        TextsAuth.forget()
+        api.forgetSnapshots()
+        status = nil; threads = nil; drafts = nil; tasks = nil
+        details = [:]; messages = [:]; historyDone = []; threadErrors = [:]
+        withAnimation(Motion.standard) { gate = .pair(nil) }
+    }
+
+    // MARK: loading
+
+    /// Status, threads, drafts and pending tasks, together. `loud`: show errors as toasts (pull to refresh).
+    func refresh(loud: Bool = true) async {
+        await flight.run { [weak self] in await self?.refreshNow(loud: loud) }
+    }
+
+    private func refreshNow(loud: Bool) async {
+        lastRefresh = Date()
+        async let s = fetch(Self.statusPath, TextsStatus.self)
+        async let t = fetch(Self.threadsPath, TextsList<TextsThread>.self)
+        async let d = fetch(Self.draftsPath, TextsList<TextsDraft>.self, keep: false)
+        async let k = fetch(Self.tasksPath, TextsList<TextsTask>.self, keep: false)
+        let (rs, rt, rd, rk) = await (s, t, d, k)
+
+        var firstError: Error?
+        switch rs {
+        case .success(let v): if v != status { status = v }
+        case .failure(let e): firstError = firstError ?? e
+        }
+        switch rt {
+        case .success(let v): if v.items != threads { withAnimation(Motion.standard) { threads = v.items } }
+        case .failure(let e): firstError = firstError ?? e
+        }
+        switch rd {
+        case .success(let v): if v.items != drafts { withAnimation(Motion.standard) { drafts = v.items } }
+        case .failure(let e): firstError = firstError ?? e
+        }
+        switch rk {
+        case .success(let v): if v.items != tasks { withAnimation(Motion.standard) { tasks = v.items } }
+        case .failure(let e): firstError = firstError ?? e
+        }
+
+        guard let e = firstError else {
+            if gate != .open { withAnimation(Motion.standard) { gate = .open } }
+            resolveRoute()
+            return
+        }
+        if e is CancellationError { return }
+        if case TextsError.repair(let m)? = e as? TextsError {
+            withAnimation(Motion.standard) { gate = .pair(m ?? "Saku Texts no longer accepts this iPhone's session. Pair again.") }
+            return
+        }
+        if threads == nil {
+            gate = .unreachable((e as? LocalizedError)?.errorDescription ?? e.localizedDescription)
+        } else {
+            if gate != .open { gate = .open }
+            if loud { report(e) }
+        }
+    }
+
+    private func fetch<T: Decodable>(_ path: String, _ type: T.Type, keep: Bool = true) async -> Result<T, Error> {
+        do {
+            let data = try await client.call("GET", path)
+            let v = try client.decode(T.self, data)
+            if keep { api.remember(path, data: data) }           // only after it decoded
+            return .success(v)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// One thread: its detail and the newest page of messages. Marks it read.
+    func loadThread(_ id: String) async {
+        let path = "/app/threads/\(id.pathSafe)"
+        async let d = fetch(path, TextsThreadDetail.self, keep: false)
+        async let m = fetch(path + "/messages?limit=\(Self.pageSize)", TextsList<TextsMessage>.self, keep: false)
+        let (rd, rm) = await (d, m)
+        switch rd {
+        case .success(let v):
+            if details[id] != v { withAnimation(Motion.standard) { details[id] = v } }
+            replaceRow(v.thread)
+        case .failure(let e): threadFailed(id, e)
+        }
+        switch rm {
+        case .success(let v):
+            merge(id, newest: v.items)
+            if v.items.count < Self.pageSize { historyDone.insert(id) }
+            threadErrors[id] = nil
+        case .failure(let e): threadFailed(id, e)
+        }
+        if (thread(id)?.unread ?? 0) > 0 { await markRead(id) }
+    }
+
+    /// The page before the oldest message on screen.
+    func loadOlder(_ id: String) async {
+        guard !historyDone.contains(id), let first = messages[id]?.first, !busy.contains("older.\(id)") else { return }
+        busy.insert("older.\(id)")
+        defer { busy.remove("older.\(id)") }
+        let path = "/app/threads/\(id.pathSafe)/messages?before=\(first.id.pathSafe)&limit=\(Self.pageSize)"
+        switch await fetch(path, TextsList<TextsMessage>.self, keep: false) {
+        case .success(let v):
+            let known = Set((messages[id] ?? []).map(\.id))
+            let older = v.items.filter { !known.contains($0.id) }
+            messages[id] = older + (messages[id] ?? [])
+            if v.items.count < Self.pageSize || older.isEmpty { historyDone.insert(id) }
+        case .failure(let e): report(e)
+        }
+    }
+
+    /// The newest page replaces the same span; older pages already loaded are kept.
+    private func merge(_ id: String, newest: [TextsMessage]) {
+        let current = messages[id] ?? []
+        guard let firstNew = newest.first else {
+            if current.isEmpty { messages[id] = [] }
+            return
+        }
+        let newIDs = Set(newest.map(\.id))
+        // Keep loaded history strictly older than this page (by position: everything before the page's first id).
+        var older: [TextsMessage] = []
+        if let cut = current.firstIndex(where: { $0.id == firstNew.id }) {
+            older = Array(current[..<cut])
+        } else if let firstDate = firstNew.createdAt {
+            older = current.filter { ($0.createdAt ?? .distantFuture) < firstDate && !newIDs.contains($0.id) }
+        }
+        let merged = older + newest
+        if merged != current { withAnimation(Motion.standard) { messages[id] = merged } }
+    }
+
+    private func replaceRow(_ t: TextsThread) {
+        guard var list = threads, let i = list.firstIndex(where: { $0.id == t.id }), list[i] != t else { return }
+        list[i] = t
+        threads = list
+    }
+
+    private func threadFailed(_ id: String, _ e: Error) {
+        if e is CancellationError { return }
+        if case TextsError.repair(let m)? = e as? TextsError {
+            withAnimation(Motion.standard) { gate = .pair(m ?? "Saku Texts no longer accepts this iPhone's session. Pair again.") }
+            return
+        }
+        threadErrors[id] = (e as? LocalizedError)?.errorDescription ?? e.localizedDescription
+    }
+
+    private func markRead(_ id: String) async {
+        _ = try? await client.call("POST", "/app/threads/\(id.pathSafe)/read", json: [:])
+        if var list = threads, let i = list.firstIndex(where: { $0.id == id }) {
+            list[i].unread = 0
+            threads = list
+        }
+    }
+
+    // MARK: actions
+
+    /// Runs one action with its button held, errors reported. Returns false when it failed or was cancelled.
+    @discardableResult
+    private func act(_ key: String, _ work: () async throws -> Void) async -> Bool {
+        guard !busy.contains(key) else { return false }
+        busy.insert(key)
+        defer { busy.remove(key) }
+        do {
+            try await work()
+            return true
+        } catch {
+            report(error)
+            return false
+        }
+    }
+
+    /// Approve a draft as written, or with `edited` text. Face ID.
+    func approve(_ d: TextsDraft, edited: String? = nil) async -> Bool {
+        var reply: TextsSendReply?
+        let ok = await act("draft.\(d.id)") {
+            var json: [String: Any] = [:]
+            if let edited { json["body"] = edited }
+            let reason = edited == nil ? "Approve the text to \(d.title)" : "Send your edited text to \(d.title)"
+            let data = try await client.call("POST", "/app/drafts/\(d.id.pathSafe)/approve", json: json, signed: true, reason: reason)
+            reply = try client.decode(TextsSendReply.self, data)
+        }
+        guard ok, let reply else { return false }
+        announce(reply, to: d.title)
+        if reply.outcome != "BLOCK" { removeDraft(d.id) }
+        await reloadAfterAction(thread: d.threadID)
+        return reply.outcome != "BLOCK"
+    }
+
+    func reject(_ d: TextsDraft) async {
+        let ok = await act("draft.\(d.id)") {
+            _ = try await client.call("POST", "/app/drafts/\(d.id.pathSafe)/reject", json: [:], reason: "Reject the draft to \(d.title)")
+        }
+        guard ok else { return }
+        removeDraft(d.id)
+        toaster.show("Draft rejected. Nothing was sent.")
+        await reloadAfterAction(thread: d.threadID)
+    }
+
+    /// Manual send. Returns the server's reply (SEND / BLOCK / WARN) or nil on error. Face ID.
+    func send(thread id: String, body: String, override: Bool = false) async -> TextsSendReply? {
+        var reply: TextsSendReply?
+        let name = thread(id)?.title ?? "this contact"
+        await act("send.\(id)") {
+            var json: [String: Any] = ["body": body]
+            if override { json["override_warnings"] = true }
+            let data = try await client.call("POST", "/app/threads/\(id.pathSafe)/send", json: json, signed: true,
+                                             reason: override ? "Send anyway to \(name)" : "Send this text to \(name)")
+            reply = try client.decode(TextsSendReply.self, data)
+        }
+        if let reply, reply.outcome != "WARN" {
+            if reply.outcome != "BLOCK" { announce(reply, to: name) }
+            await reloadAfterAction(thread: id)
+        }
+        return reply
+    }
+
+    /// New contact + first text. Returns the reply (with the new thread id when the server gives one). Face ID.
+    func newThread(e164: String, name: String?, channel: String, body: String, override: Bool = false) async -> TextsSendReply? {
+        var reply: TextsSendReply?
+        await act("new") {
+            var json: [String: Any] = ["e164": e164, "channel": channel, "body": body]
+            if let name, !name.isEmpty { json["name"] = name }
+            if override { json["override_warnings"] = true }
+            let data = try await client.call("POST", "/app/threads/new", json: json, signed: true,
+                                             reason: "Text a new number")
+            reply = try client.decode(TextsSendReply.self, data)
+        }
+        if let reply, reply.outcome != "WARN" {
+            if reply.outcome != "BLOCK" { announce(reply, to: name?.isEmpty == false ? name! : "the new number") }
+            await refresh(loud: false)
+        }
+        return reply
+    }
+
+    func setMode(_ id: String, _ autonomy: String) async -> Bool {
+        let name = thread(id)?.title ?? "this thread"
+        let ok = await act("mode.\(id)") {
+            _ = try await client.call("POST", "/app/threads/\(id.pathSafe)/mode", json: ["autonomy": autonomy], signed: true,
+                                      reason: "Set \(name) to \(TextsWords.mode(autonomy))")
+        }
+        if ok {
+            toaster.show("\(name): \(TextsWords.mode(autonomy))", tone: .ok)
+            await reloadAfterAction(thread: id)
+        }
+        return ok
+    }
+
+    /// Anyone may pause; no Face ID.
+    func pause(thread id: String?) async {
+        let key = id.map { "pause.\($0)" } ?? "pause.global"
+        var json: [String: Any] = ["scope": id == nil ? "global" : "thread"]
+        if let id { json["thread_id"] = Self.idValue(id) }
+        let ok = await act(key) {
+            _ = try await client.call("POST", "/app/pause", json: json, reason: "Pause texting")
+        }
+        guard ok else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        toaster.show(id == nil ? "All autonomous texting is paused." : "This thread is paused.", tone: .warn)
+        if let id { await reloadAfterAction(thread: id) } else { await refresh(loud: false) }
+    }
+
+    /// Resume needs Face ID.
+    func resume(thread id: String?) async {
+        let key = id.map { "pause.\($0)" } ?? "pause.global"
+        var json: [String: Any] = ["scope": id == nil ? "global" : "thread"]
+        if let id { json["thread_id"] = Self.idValue(id) }
+        let reason = id == nil ? "Resume autonomous texting" : "Resume \(thread(id!)?.title ?? "this thread")"
+        let ok = await act(key) {
+            _ = try await client.call("POST", "/app/resume", json: json, signed: true, reason: reason)
+        }
+        guard ok else { return }
+        toaster.show(id == nil ? "Autonomous texting is back on." : "This thread is running again.", tone: .ok)
+        if let id { await reloadAfterAction(thread: id) } else { await refresh(loud: false) }
+    }
+
+    /// Confirm the repeated-back brief. Face ID.
+    func confirm(_ t: TextsTask) async {
+        let who = t.name ?? t.threadID.flatMap { thread($0)?.title } ?? "this client"
+        let ok = await act("task.\(t.id)") {
+            _ = try await client.call("POST", "/app/tasks/\(t.id.pathSafe)/confirm", signed: true,
+                                      reason: "Start the task with \(who)")
+        }
+        guard ok else { return }
+        toaster.show("Task confirmed. Claude starts with \(who).", tone: .ok)
+        removeTask(t.id)
+        if let th = t.threadID { await reloadAfterAction(thread: th) } else { await refresh(loud: false) }
+    }
+
+    /// Stopping is always allowed; no Face ID.
+    func stop(_ t: TextsTask) async {
+        let ok = await act("task.\(t.id)") {
+            _ = try await client.call("POST", "/app/tasks/\(t.id.pathSafe)/stop", json: [:], reason: "Stop the task")
+        }
+        guard ok else { return }
+        toaster.show("Task stopped.", tone: .warn)
+        removeTask(t.id)
+        if let th = t.threadID { await reloadAfterAction(thread: th) } else { await refresh(loud: false) }
+    }
+
+    /// Approve texting a new recipient. Face ID.
+    func approveContact(_ c: TextsContact, thread id: String) async {
+        let ok = await act("contact.\(c.id)") {
+            _ = try await client.call("POST", "/app/contacts/\(c.id.pathSafe)/approve", signed: true,
+                                      reason: "Allow texting \(c.name ?? "this number")")
+        }
+        guard ok else { return }
+        toaster.show("Texting this number is approved.", tone: .ok)
+        await reloadAfterAction(thread: id)
+    }
+
+    /// Bytes of an attachment (bearer auth), for the viewer.
+    func media(_ m: TextsMedia) async throws -> Data {
+        guard !m.url.isEmpty else { throw TextsError.local("This attachment has no address.") }
+        if m.url.hasPrefix("/") { return try await client.call("GET", m.url, timeout: 60) }
+        guard let u = URL(string: m.url), let host = u.host else { throw TextsError.local("Bad attachment address.") }
+        // Only our own server gets the bearer token; any other origin is fetched without it.
+        if host == Self.host {
+            var p = u.path
+            if let q = u.query { p += "?" + q }
+            return try await client.call("GET", p, timeout: 60)
+        }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 60
+        let (data, resp) = try await api.session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw TextsError.local("The attachment could not be loaded.")
+        }
+        return data
+    }
+
+    // MARK: helpers
+
+    private func announce(_ r: TextsSendReply, to name: String) {
+        switch r.outcome {
+        case "SEND":
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            toaster.show("Sent to \(name).", tone: .ok)
+        case "QUEUE":
+            toaster.show("Queued. It goes out when \(name)'s daytime hours start.", tone: .info, seconds: 6)
+        case "BLOCK":
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            let why = r.warnings.map(TextsWords.reason).joined(separator: ". ")
+            toaster.show("Not sent: " + (why.isEmpty ? (r.detail ?? "the guard blocked it") : why) + ".", tone: .bad, seconds: 8)
+        case "DRAFT":
+            toaster.show("Kept as a draft: " + r.warnings.map(TextsWords.reason).joined(separator: ". "), tone: .warn, seconds: 7)
+        default:
+            if !r.warnings.isEmpty {
+                toaster.show(r.warnings.map(TextsWords.reason).joined(separator: ". "), tone: .warn, seconds: 6)
+            } else if r.ok {
+                toaster.show("Done.", tone: .ok)
+            }
+        }
+    }
+
+    private func reloadAfterAction(thread id: String) async {
+        async let a: Void = loadThread(id)
+        async let b: Void = refresh(loud: false)
+        _ = await (a, b)
+    }
+
+    private func removeDraft(_ id: String) {
+        guard let list = drafts, list.contains(where: { $0.id == id }) else { return }
+        withAnimation(Motion.standard) { drafts = list.filter { $0.id != id } }
+    }
+
+    private func removeTask(_ id: String) {
+        guard let list = tasks, list.contains(where: { $0.id == id }) else { return }
+        withAnimation(Motion.standard) { tasks = list.filter { $0.id != id } }
+    }
+
+    /// Ids go back to the server as numbers when they look like numbers (bigserial), else as strings.
+    static func idValue(_ id: String) -> Any { Int64(id).map { $0 as Any } ?? id }
+
+    func report(_ error: Error) {
+        if error is CancellationError { return }
+        if let e = error as? TextsError {
+            if e.isCancel { toaster.show(e.errorDescription ?? "Cancelled."); return }
+            if case .repair(let m) = e {
+                withAnimation(Motion.standard) { gate = .pair(m ?? "Saku Texts no longer accepts this iPhone's session. Pair again.") }
+                return
+            }
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        toaster.show((error as? LocalizedError)?.errorDescription ?? error.localizedDescription, tone: .bad, seconds: 7)
+    }
+
+    // MARK: deep links
+
+    func open(_ link: TextsLink) {
+        route = link
+        resolveRoute()
+    }
+
+    /// Draft and task links name their thread only after the lists load; until then they wait in `route`.
+    func resolveRoute() {
+        guard gate == .open, let r = route else { return }
+        switch r {
+        case .thread: return                                 // TextsHome handles it directly
+        case .draft(let id):
+            if let d = drafts?.first(where: { $0.id == id }) { route = .thread(d.threadID) }
+            else if drafts != nil { route = nil; pane = .drafts; toaster.show("That draft was already handled.") }
+        case .task(let id):
+            if let t = tasks?.first(where: { $0.id == id }), let th = t.threadID { route = .thread(th) }
+            else if tasks != nil { route = nil; pane = .tasks }
+        }
+    }
+}
+
+/// sakuapps://texts/thread/<id> · /draft/<id> · /task/<id>
+enum TextsLink: Equatable {
+    case thread(String), draft(String), task(String)
+
+    init?(parts: [String]) {
+        guard parts.count >= 2 else { return nil }
+        switch parts[0] {
+        case "thread": self = .thread(parts[1])
+        case "draft": self = .draft(parts[1])
+        case "task": self = .task(parts[1])
+        default: return nil
+        }
+    }
+}
+
+extension TextsStore: WarmableStore {
+    /// Silent: bearer reads only. Never Face ID, never the pairing screen pop-up (an unpaired phone stays as is).
+    func warm() async {
+        guard TextsAuth.isPaired, !Demo.isOn else { return }
+        await refresh(loud: false)
+    }
+}

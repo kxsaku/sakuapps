@@ -7,7 +7,8 @@ name: Build iOS app
 
 on:
   push:
-    branches: [main]
+    # texts-app: SakuTexts development branch (CI builds only; never publishes, see the release step).
+    branches: [main, texts-app]
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
@@ -22,7 +23,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: ios-build
+  # One group per branch, so a branch build never cancels a main (release) build or the other way round.
+  group: ios-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -78,7 +80,8 @@ jobs:
             ios/build.log
           retention-days: 14
       - name: Publish as the "latest" release
-        if: (github.event_name == 'workflow_dispatch' && inputs.release == 'true') || contains(github.event.head_commit.message, '[release]')
+        # Only ever from main: atvloadly installs every new "latest" release on the iPhone.
+        if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.release == 'true') || contains(github.event.head_commit.message, '[release]'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
