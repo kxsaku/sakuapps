@@ -3,7 +3,7 @@ import UIKit
 
 // MARK: - Root
 
-enum TextsRoute: Hashable { case thread(String) }
+enum TextsRoute: Hashable { case thread(String), bills(String?), unknown }
 
 struct TextsRoot: View {
     let goHome: () -> Void
@@ -141,6 +141,7 @@ struct TextsHome: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
                     TextsStatusHeader(store: store)
+                    TextsMoreRows(store: store)
                     TextsPanePicker(store: store)
                     pane
                 }
@@ -169,6 +170,8 @@ struct TextsHome: View {
             .navigationDestination(for: TextsRoute.self) { r in
                 switch r {
                 case .thread(let id): TextsThreadView(store: store, threadID: id)
+                case .bills(let focus): TextsBillsView(store: store, focus: focus)
+                case .unknown: TextsUnknownView(store: store) { id in path = [.thread(id)] }
                 }
             }
         }
@@ -258,10 +261,17 @@ struct TextsHome: View {
     }
 
     private func follow(_ r: TextsLink?) {
-        guard case .thread(let id)? = r else { return }
-        store.route = nil
-        store.pane = .threads
-        path = [.thread(id)]
+        switch r {
+        case .thread(let id)?:
+            store.route = nil
+            store.pane = .threads
+            path = [.thread(id)]
+        case .bill(let id)?:
+            store.route = nil
+            path = [.bills(id)]
+        default:
+            return
+        }
     }
 
     private func demoSetup() {
@@ -275,6 +285,9 @@ struct TextsHome: View {
         case "texts.task": path = [.thread(TextsDemo.taskThread)]
         case "texts.takeover": path = [.thread(TextsDemo.takeoverThread)]
         case "texts.unknown": path = [.thread(TextsDemo.unknownThread)]
+        case "texts.bills", "texts.markpaid": path = [.bills(nil)]
+        case "texts.bill": path = [.bills(TextsDemo.focusBill)]
+        case "texts.numbers": path = [.unknown]
         default: break
         }
     }

@@ -38,4 +38,5 @@
 - Drafts and Tasks lists, and a new-number screen.
 - Pairing once with an 8-digit code from saku-texts pair. A Face ID key on this phone signs every approval, send, mode change, resume and new number; reading and pausing never need Face ID.
 - Notifications from Saku Texts (topic saku-texts) show in the inbox under SakuTexts, and tapping one opens the conversation, draft or task.
-
+- Bills: jobs waiting to be billed, with every line and the total in dollars; Confirm and send invoice (Face ID), Mark paid with how it was paid (Face ID) and Void (Face ID); invoiced and paid lists. A notification can open a bill directly.
+- Unknown numbers: texts from numbers that aren't contacts, shown as plain text, with Add as contact (Face ID) to start a conversation.

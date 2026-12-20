@@ -8,6 +8,7 @@ enum TextsDemo {
     static let pausedThread = "2"
     static let takeoverThread = "8"
     static let unknownThread = "9"
+    static let focusBill = "13"
     static let warnText = "Quick reminder: I'll be there at 8 AM tomorrow for the router swap."
     static let blockedText = "Can you send me the Wi-Fi password so I can set it up remotely?"
 
@@ -157,7 +158,54 @@ enum TextsDemo {
         s["worker"] = paused ? "limited" : "ok"
         s["pending_drafts"] = 2
         s["pending_tasks"] = 1
+        s["unknown"] = 2
         return s
+    }
+
+    private static func line(_ kind: String, minutes: Int? = nil, cents: Int? = nil, _ description: String? = nil) -> [String: Any] {
+        var l: [String: Any] = ["kind": kind]
+        if let minutes { l["minutes"] = minutes }
+        if let cents { l["amount_cents"] = cents }
+        if let description { l["description"] = description }
+        return l
+    }
+
+    private static func bill(_ id: Int, _ name: String, _ description: String, _ lines: [[String: Any]], total: Int,
+                             status: String, error: String? = nil, cited: String? = nil) -> [String: Any] {
+        var b: [String: Any] = ["id": id, "name": name, "description": description, "status": status]
+        b["lines"] = lines
+        b["total_cents"] = total
+        b["error"] = error.map { $0 as Any } ?? (NSNull() as Any)
+        b["cited_text"] = cited.map { $0 as Any } ?? (NSNull() as Any)
+        return b
+    }
+
+    private static func bills(_ status: String) -> [[String: Any]] {
+        switch status {
+        case "pending":
+            return [
+                bill(12, "Harbor Dental", "Office network upgrade, first visit",
+                     [line("labour", minutes: 80), line("parts", cents: 18_999, "Wi-Fi access point"), line("fee", cents: 2_500, "Trip fee")],
+                     total: 32_749, status: "pending", cited: "Harbor's first visit is done, 80 minutes plus the access point and the trip fee"),
+                bill(13, "Dana Whitfield", "Receipt printer and card reader",
+                     [line("labour", minutes: 60)], total: 7_500, status: "pending",
+                     error: "Stripe has no customer with this client's email yet. Add the email in the portal, then confirm again."),
+            ]
+        case "invoiced":
+            return [bill(11, "Marco Ruiz", "Printer setup", [line("labour", minutes: 45)], total: 5_625, status: "invoiced")]
+        default:
+            return [bill(9, "Priya N.", "Mesh Wi-Fi install",
+                         [line("labour", minutes: 120), line("parts", cents: 7_000, "Two extra access points")],
+                         total: 22_000, status: "paid")]
+        }
+    }
+
+    private static var unknownTexts: [[String: Any]] {
+        var a: [String: Any] = ["id": 1, "e164": "+15555550177", "received_at": ago(1_800)]
+        a["body"] = "Is this the computer repair guy? My tablet won't charge."
+        var b: [String: Any] = ["id": 2, "e164": "+15555550135", "received_at": ago(30_000)]
+        b["body"] = "Reply YES to claim your prize! Visit win-now.example to collect."
+        return [a, b]
     }
 
     // MARK: server
@@ -175,6 +223,8 @@ enum TextsDemo {
                 case "threads": return (200, Self.threads)
                 case "drafts": return (200, Self.drafts)
                 case "tasks": return (200, [Self.task])
+                case "bills": return (200, Self.bills(query["status"] ?? "pending"))
+                case "unknown": return (200, Self.unknownTexts)
                 default: return (404, ["error": "not_found"])
                 }
             case ("GET", 2) where rest[0] == "threads":
@@ -195,6 +245,8 @@ enum TextsDemo {
                     return (200, ["ok": false, "outcome": "WARN", "warnings": ["warn_quiet_hours"]] as [String: Any])
                 }
                 return (200, ["ok": true, "outcome": "SEND", "warnings": [String](), "message_id": 991] as [String: Any])
+            case ("POST", 3) where rest[0] == "unknown" && rest[2] == "promote":
+                return (200, ["ok": true, "thread_id": 11] as [String: Any])
             case ("POST", 3) where rest[0] == "drafts" && rest[2] == "approve":
                 return (200, ["ok": true, "outcome": "SEND", "warnings": [String](), "message_id": 992] as [String: Any])
             default:

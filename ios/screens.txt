@@ -55,6 +55,10 @@ texts.mode
 texts.edit
 texts.new
 texts.pair
+texts.bills
+texts.bill
+texts.markpaid
+texts.numbers
 lock
 time
 time.day

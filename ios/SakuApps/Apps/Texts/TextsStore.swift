@@ -34,6 +34,11 @@ final class TextsStore: ObservableObject {
     @Published private(set) var threads: [TextsThread]?
     @Published private(set) var drafts: [TextsDraft]?
     @Published private(set) var tasks: [TextsTask]?
+    /// Bills by status ("pending", "invoiced", "paid").
+    @Published private(set) var bills: [String: [TextsBill]] = [:]
+    @Published private(set) var billErrors: [String: String] = [:]
+    @Published private(set) var unknown: [TextsUnknown]?
+    @Published private(set) var unknownError: String?
     @Published private(set) var details: [String: TextsThreadDetail] = [:]
     @Published private(set) var messages: [String: [TextsMessage]] = [:]
     /// Threads whose oldest message has been reached.
@@ -68,6 +73,9 @@ final class TextsStore: ObservableObject {
     func isBusy(_ key: String) -> Bool { busy.contains(key) }
     var draftCount: Int { drafts?.count ?? status?.pendingDrafts ?? 0 }
     var taskCount: Int { tasks?.count ?? status?.pendingTasks ?? 0 }
+    var pendingBillCount: Int { bills["pending"]?.count ?? 0 }
+    var unknownCount: Int { unknown?.count ?? status?.unknown ?? 0 }
+    static let billStatuses = ["pending", "invoiced", "paid"]
 
     // MARK: open / pair
 
@@ -109,6 +117,7 @@ final class TextsStore: ObservableObject {
         api.forgetSnapshots()
         status = nil; threads = nil; drafts = nil; tasks = nil
         details = [:]; messages = [:]; historyDone = []; threadErrors = [:]
+        bills = [:]; billErrors = [:]; unknown = nil; unknownError = nil
         withAnimation(Motion.standard) { gate = .pair(nil) }
     }
 
@@ -125,7 +134,10 @@ final class TextsStore: ObservableObject {
         async let t = fetch(Self.threadsPath, TextsList<TextsThread>.self)
         async let d = fetch(Self.draftsPath, TextsList<TextsDraft>.self, keep: false)
         async let k = fetch(Self.tasksPath, TextsList<TextsTask>.self, keep: false)
-        let (rs, rt, rd, rk) = await (s, t, d, k)
+        async let b = fetch(Self.billsPath("pending"), TextsList<TextsBill>.self, keep: false)
+        let (rs, rt, rd, rk, rb) = await (s, t, d, k, b)
+        // Bills are an extra: their errors show on the Bills screen, never block the main lists.
+        if case .success(let v) = rb, v.items != bills["pending"] { withAnimation(Motion.standard) { bills["pending"] = v.items } }
 
         var firstError: Error?
         switch rs {
@@ -430,6 +442,104 @@ final class TextsStore: ObservableObject {
         return data
     }
 
+    // MARK: bills
+
+    static func billsPath(_ status: String) -> String { "/app/bills?status=\(status)" }
+
+    func loadBills(_ status: String) async {
+        switch await fetch(Self.billsPath(status), TextsList<TextsBill>.self, keep: false) {
+        case .success(let v):
+            if v.items != bills[status] { withAnimation(Motion.standard) { bills[status] = v.items } }
+            billErrors[status] = nil
+        case .failure(let e):
+            if e is CancellationError { return }
+            if case .repair(_)? = e as? TextsError { report(e); return }
+            billErrors[status] = (e as? LocalizedError)?.errorDescription ?? e.localizedDescription
+        }
+    }
+
+    /// The status list a bill is in (deep links name only the id). Loads the lists it hasn't seen yet.
+    func findBill(_ id: String) async -> String? {
+        for st in Self.billStatuses {
+            if bills[st] == nil { await loadBills(st) }
+            if bills[st]?.contains(where: { $0.id == id }) == true { return st }
+        }
+        return nil
+    }
+
+    /// Creates and sends the Stripe invoice. Face ID.
+    func confirmBill(_ b: TextsBill) async {
+        let amount = b.totalCents.map(TextsFormat.cents) ?? "this bill"
+        let ok = await act("bill.\(b.id)") {
+            _ = try await client.call("POST", "/app/bills/\(b.id.pathSafe)/confirm", signed: true,
+                                      reason: "Send the \(amount) invoice to \(b.title)")
+        }
+        guard ok else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        toaster.show("Invoice sent to \(b.title).", tone: .ok)
+        await reloadBills()
+    }
+
+    /// Paid outside Stripe (cash, check...). Face ID.
+    func markPaid(_ b: TextsBill, method: String, note: String?) async -> Bool {
+        var json: [String: Any] = ["method": method]
+        if let note, !note.isEmpty { json["note"] = note }
+        let ok = await act("bill.\(b.id)") {
+            _ = try await client.call("POST", "/app/bills/\(b.id.pathSafe)/mark-paid", json: json, signed: true,
+                                      reason: "Mark \(b.title)'s bill paid")
+        }
+        guard ok else { return false }
+        toaster.show("\(b.title): marked paid.", tone: .ok)
+        await reloadBills()
+        return true
+    }
+
+    func voidBill(_ b: TextsBill) async {
+        let ok = await act("bill.\(b.id)") {
+            _ = try await client.call("POST", "/app/bills/\(b.id.pathSafe)/void", signed: true,
+                                      reason: "Void \(b.title)'s bill")
+        }
+        guard ok else { return }
+        toaster.show("Bill voided.", tone: .warn)
+        await reloadBills()
+    }
+
+    private func reloadBills() async {
+        for st in Self.billStatuses where st == "pending" || bills[st] != nil { await loadBills(st) }
+    }
+
+    // MARK: unknown numbers
+
+    func loadUnknown() async {
+        switch await fetch("/app/unknown", TextsList<TextsUnknown>.self, keep: false) {
+        case .success(let v):
+            if v.items != unknown { withAnimation(Motion.standard) { unknown = v.items } }
+            unknownError = nil
+        case .failure(let e):
+            if e is CancellationError { return }
+            if case .repair(_)? = e as? TextsError { report(e); return }
+            unknownError = (e as? LocalizedError)?.errorDescription ?? e.localizedDescription
+        }
+    }
+
+    /// Makes the number a contact with a thread. Returns the reply (new thread id), nil on failure. Face ID.
+    func promote(_ u: TextsUnknown, name: String?) async -> TextsPromoteReply? {
+        var json: [String: Any] = [:]
+        if let name, !name.isEmpty { json["name"] = name }
+        var reply: TextsPromoteReply?
+        let ok = await act("unknown.\(u.id)") {
+            let data = try await client.call("POST", "/app/unknown/\(u.id.pathSafe)/promote", json: json, signed: true,
+                                             reason: "Add \(name?.isEmpty == false ? name! : u.e164) as a contact")
+            reply = try client.decode(TextsPromoteReply.self, data)
+        }
+        guard ok else { return nil }
+        toaster.show("Added as a contact.", tone: .ok)
+        if let list = unknown { withAnimation(Motion.standard) { unknown = list.filter { $0.id != u.id } } }
+        await refresh(loud: false)
+        await loadUnknown()
+        return reply
+    }
+
     // MARK: helpers
 
     private func announce(_ r: TextsSendReply, to name: String) {
@@ -497,7 +607,7 @@ final class TextsStore: ObservableObject {
     func resolveRoute() {
         guard gate == .open, let r = route else { return }
         switch r {
-        case .thread: return                                 // TextsHome handles it directly
+        case .thread, .bill: return                          // TextsHome handles these directly
         case .draft(let id):
             if let d = drafts?.first(where: { $0.id == id }) { route = .thread(d.threadID) }
             else if drafts != nil { route = nil; pane = .drafts; toaster.show("That draft was already handled.") }
@@ -508,9 +618,9 @@ final class TextsStore: ObservableObject {
     }
 }
 
-/// sakuapps://texts/thread/<id> · /draft/<id> · /task/<id>
+/// sakuapps://texts/thread/<id> · /draft/<id> · /task/<id> · /bill/<id>
 enum TextsLink: Equatable {
-    case thread(String), draft(String), task(String)
+    case thread(String), draft(String), task(String), bill(String)
 
     init?(parts: [String]) {
         guard parts.count >= 2 else { return nil }
@@ -518,6 +628,7 @@ enum TextsLink: Equatable {
         case "thread": self = .thread(parts[1])
         case "draft": self = .draft(parts[1])
         case "task": self = .task(parts[1])
+        case "bill": self = .bill(parts[1])
         default: return nil
         }
     }

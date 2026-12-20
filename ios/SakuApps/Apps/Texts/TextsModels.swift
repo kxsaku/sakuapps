@@ -136,10 +136,13 @@ struct TextsStatus: Decodable, Equatable {
     var worker: String
     var pendingDrafts: Int
     var pendingTasks: Int
+    /// Texts from numbers that aren't contacts (quarantine).
+    var unknown: Int
 
-    init(paused: Bool, campaignApproved: Bool, twilio: String, mac: String, worker: String, pendingDrafts: Int, pendingTasks: Int) {
+    init(paused: Bool, campaignApproved: Bool, twilio: String, mac: String, worker: String, pendingDrafts: Int,
+         pendingTasks: Int, unknown: Int = 0) {
         self.paused = paused; self.campaignApproved = campaignApproved; self.twilio = twilio; self.mac = mac
-        self.worker = worker; self.pendingDrafts = pendingDrafts; self.pendingTasks = pendingTasks
+        self.worker = worker; self.pendingDrafts = pendingDrafts; self.pendingTasks = pendingTasks; self.unknown = unknown
     }
 
     init(from decoder: Decoder) throws {
@@ -153,6 +156,7 @@ struct TextsStatus: Decodable, Equatable {
         worker = c.txString("worker") ?? "unknown"
         pendingDrafts = c.txInt("pending_drafts") ?? 0
         pendingTasks = c.txInt("pending_tasks") ?? 0
+        unknown = c.txInt("unknown") ?? 0
     }
 }
 
@@ -414,6 +418,104 @@ struct TextsDraft: Decodable, Identifiable, Equatable {
     var hasMoneyOrDate: Bool { needsFaceID || !prices.isEmpty || !slots.isEmpty }
 }
 
+// MARK: - Bills
+
+struct TextsBillLine: Decodable, Equatable, Hashable {
+    var kind: String
+    var minutes: Int?
+    var amountCents: Int?
+    var description: String?
+
+    init(kind: String, minutes: Int?, amountCents: Int?, description: String?) {
+        self.kind = kind; self.minutes = minutes; self.amountCents = amountCents; self.description = description
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TextsKey.self)
+        kind = c.txString("kind") ?? "fee"
+        minutes = c.txInt("minutes")
+        amountCents = c.txInt("amount_cents")
+        description = c.txString("description").flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// "80 min General IT" / "Parts: Wi-Fi access point".
+    var label: String {
+        switch kind {
+        case "labour", "labor":
+            let m = minutes.map { "\($0) min" } ?? "Labour"
+            return m + " " + (description ?? "General IT")
+        case "parts": return "Parts" + (description.map { ": " + $0 } ?? "")
+        case "fee": return description ?? "Fee"
+        default: return description ?? TextsWords.pretty(kind)
+        }
+    }
+}
+
+struct TextsBill: Decodable, Identifiable, Equatable {
+    var id: String
+    var name: String?
+    var description: String
+    var lines: [TextsBillLine]
+    var totalCents: Int?
+    var status: String
+    var error: String?
+    var citedText: String?
+
+    init(id: String, name: String?, description: String, lines: [TextsBillLine], totalCents: Int?, status: String,
+         error: String?, citedText: String?) {
+        self.id = id; self.name = name; self.description = description; self.lines = lines
+        self.totalCents = totalCents; self.status = status; self.error = error; self.citedText = citedText
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TextsKey.self)
+        guard let id = c.txString("id") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "bill without id"))
+        }
+        self.id = id
+        name = c.txString("name").flatMap { $0.isEmpty ? nil : $0 }
+        description = c.txString("description") ?? ""
+        lines = c.txList(TextsBillLine.self, "lines")
+        totalCents = c.txInt("total_cents")
+        status = c.txString("status") ?? "pending"
+        error = c.txString("error").flatMap { $0.isEmpty ? nil : $0 }
+        citedText = c.txString("cited_text").flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    var title: String { name ?? "Bill #\(id)" }
+}
+
+// MARK: - Unknown numbers
+
+struct TextsUnknown: Decodable, Identifiable, Equatable {
+    var id: String
+    var e164: String
+    var body: String
+    var receivedAt: Date?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TextsKey.self)
+        guard let id = c.txString("id") else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown text without id"))
+        }
+        self.id = id
+        e164 = c.txString("e164") ?? ""
+        body = c.txString("body") ?? ""
+        receivedAt = c.txDate("received_at")
+    }
+}
+
+struct TextsPromoteReply: Decodable {
+    var ok: Bool
+    var threadID: String?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TextsKey.self)
+        ok = c.txBool("ok")
+        threadID = c.txString("thread_id")
+    }
+}
+
 // MARK: - Replies
 
 /// /send, /threads/new and /drafts/{id}/approve.
@@ -576,6 +678,20 @@ enum TextsWords {
         }
     }
 
+    static func billStatus(_ s: String) -> String {
+        switch s {
+        case "pending": return "Waiting for your confirm"
+        case "invoiced": return "Invoice sent"
+        case "paid": return "Paid"
+        case "void", "voided": return "Void"
+        case "failed", "error": return "Failed"
+        default: return pretty(s)
+        }
+    }
+
+    static let payMethods: [(String, String)] = [("cash", "Cash"), ("check", "Check"), ("zelle", "Zelle"),
+                                                 ("bank", "Bank transfer"), ("other", "Other")]
+
     /// Guard reason codes as plain sentences. Unknown codes are shown as their words, never interpreted.
     static func reason(_ r: String) -> String {
         switch r {
@@ -643,6 +759,9 @@ enum TextsFormat {
         }
         return (n < 0 ? "-" : "") + String(out.reversed())
     }
+
+    /// Cents -> "$112.50" / "$400".
+    static func cents(_ c: Int) -> String { money(Double(c) / 100) }
 
     static func price(_ p: TextsPrice) -> String {
         guard let a = p.amount else { return "Price missing" }
