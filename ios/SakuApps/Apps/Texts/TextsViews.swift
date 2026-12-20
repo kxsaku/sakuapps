@@ -135,6 +135,7 @@ struct TextsHome: View {
     @State private var showNew = false
     @State private var editing: TextsDraft?
     @State private var shown = false
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -180,6 +181,15 @@ struct TextsHome: View {
         }
         .sheet(item: $editing) { d in TextsEditDraftSheet(store: store, draft: d) }
         .onChange(of: store.route) { _, r in follow(r) }
+        // Lists stay current while Texts is open: a quiet refresh every 30 s while the app is active.
+        .task(id: phase == .active) {
+            guard phase == .active, !Demo.isOn else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if Task.isCancelled { break }
+                await store.refresh(loud: false)
+            }
+        }
         .onAppear {
             follow(store.route)
             demoSetup()

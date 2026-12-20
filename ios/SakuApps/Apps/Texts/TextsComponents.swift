@@ -94,6 +94,7 @@ struct TextsDraftCard: View {
     var open: (() -> Void)? = nil
     let edit: () -> Void
     @State private var confirmReject = false
+    @State private var warn: TextsWarn?
     @Environment(\.appAccent) private var accent
 
     private var busy: Bool { store.isBusy("draft.\(draft.id)") }
@@ -124,6 +125,7 @@ struct TextsDraftCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.surface1, in: RoundedRectangle(cornerRadius: Radius.l, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Radius.l, style: .continuous).strokeBorder(accent.opacity(0.35), lineWidth: 1))
+        .sheet(item: $warn) { w in TextsWarnSheet(warn: w) { _ = await store.approve(draft, override: true) } }
         .confirmationDialog("Reject this draft?", isPresented: $confirmReject, titleVisibility: .visible) {
             Button("Reject", role: .destructive) { Task { await store.reject(draft) } }
             Button("Keep it", role: .cancel) {}
@@ -158,7 +160,11 @@ struct TextsDraftCard: View {
     private var buttons: some View {
         VStack(spacing: Space.s) {
             Button {
-                Task { _ = await store.approve(draft) }
+                Task {
+                    if let r = await store.approve(draft), r.outcome == "WARN" {
+                        warn = TextsWarn(body: draft.body, warnings: r.warnings)
+                    }
+                }
             } label: {
                 TextsBusyLabel(title: draft.hasMoneyOrDate ? "Approve price and time" : "Approve and send", symbol: "faceid", busy: busy)
             }
@@ -336,6 +342,7 @@ struct TextsEditDraftSheet: View {
         _text = State(initialValue: draft.body)
     }
 
+    @State private var warn: TextsWarn?
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var busy: Bool { store.isBusy("draft.\(draft.id)") }
 
@@ -362,7 +369,11 @@ struct TextsEditDraftSheet: View {
                 Spacer(minLength: 0)
                 Button {
                     let body = trimmed
-                    Task { if await store.approve(draft, edited: body) { dismiss() } }
+                    Task {
+                        guard let r = await store.approve(draft, edited: body) else { return }
+                        if r.outcome == "WARN" { warn = TextsWarn(body: body, warnings: r.warnings) }
+                        else if r.outcome != "BLOCK" { dismiss() }
+                    }
                 } label: {
                     TextsBusyLabel(title: "Approve edited text", symbol: "faceid", busy: busy)
                 }
@@ -379,6 +390,13 @@ struct TextsEditDraftSheet: View {
         .presentationBackground(Palette.bg)
         .interactiveDismissDisabled(busy)
         .onAppear { if !Demo.isOn { focused = true } }
+        .sheet(item: $warn) { w in
+            TextsWarnSheet(warn: w) {
+                if let r = await store.approve(draft, edited: w.body, override: true), r.outcome != "BLOCK", r.outcome != "WARN" {
+                    dismiss()
+                }
+            }
+        }
     }
 }
 

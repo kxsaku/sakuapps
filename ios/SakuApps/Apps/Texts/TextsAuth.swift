@@ -137,7 +137,18 @@ enum TextsError: LocalizedError, Equatable {
         case "code_expired", "expired_code": return "That pairing code expired. Run saku-texts pair again for a new one."
         case "stale", "stale_ts", "clock_skew", "ts_out_of_window": return "This iPhone's clock is off by more than two minutes. Fix the time and try again."
         case "replay": return "That request was already used. Try again."
-        case "bad_signature", "signature_invalid": return "The Face ID signature was refused. If this keeps happening, pair again."
+        case "bad_signature", "signature_invalid":
+            return "The Face ID signature was refused. Check the iPhone's clock is set automatically; if this keeps happening, pair again."
+        case "unauthorized": return "This iPhone needs to be paired with Saku Texts again."
+        case "blocked": return "Not sent: the guard blocked it."
+        case "not_pending": return "This was already handled somewhere else."
+        case "faceid_required": return "This needs Face ID in the Texts app."
+        case "bad_body": return "The text is empty or too long."
+        case "no_thread": return "That conversation doesn't exist any more."
+        case "bad_mode": return "Unknown mode."
+        case "floor_above_start": return "The lowest price is above the start price. Fix the brief first."
+        case "no_task": return "That task doesn't exist any more."
+        case "bad_number": return "That phone number isn't valid."
         case "not_found": return "Not found. It may have been handled somewhere else."
         case "draft_expired", "expired": return "This draft expired."
         case "thread_changed": return "The conversation changed since this was written. Check the latest texts first."
@@ -172,7 +183,11 @@ final class TextsClient {
         do {
             return try await perform(method, path, json: json, auth: auth, signed: signed, reason: reason, timeout: timeout)
         } catch TextsError.faceIDRequired where auth && !signed {
-            return try await perform(method, path, json: json, auth: auth, signed: true, reason: reason, timeout: timeout)
+            return try await call(method, path, json: json, auth: auth, signed: true, reason: reason, timeout: timeout)
+        } catch TextsError.faceIDRequired where signed {
+            // A signed request refused as unsigned: the signature didn't verify (clock skew, replay, or a key the
+            // server doesn't know).
+            throw TextsError.server(status: 403, code: "bad_signature", detail: nil)
         }
     }
 

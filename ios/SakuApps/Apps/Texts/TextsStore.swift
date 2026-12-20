@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// SakuTexts: the phone side of saku-texts, the assistant that texts the owner's IT clients for them.
-/// Server: saku-texts on docker-host behind Caddy (texts.saku.local:9581). Contract: ~/saku-texts/API-APP.md.
+/// Server: saku-texts on docker-host behind Caddy (texts.saku.local:9584). Contract: ~/saku-texts/API-APP.md.
 ///
 /// Rules on this side:
 /// - Owner actions (approve, send, mode, resume, confirm a task, approve a contact, new thread) are signed with the
@@ -12,7 +12,7 @@ import UIKit
 @MainActor
 final class TextsStore: ObservableObject {
     static let host = "texts.saku.local"
-    static let origin = "https://\(TextsStore.host):9581"
+    static let origin = "https://\(TextsStore.host):9584"
     let client = TextsClient(origin: TextsStore.origin)
     var api: APIClient { client.api }
     let toaster = Toaster()
@@ -264,6 +264,10 @@ final class TextsStore: ObservableObject {
             list[i].unread = 0
             threads = list
         }
+        if var d = details[id], d.thread.unread != 0 {
+            d.thread.unread = 0
+            details[id] = d
+        }
     }
 
     // MARK: actions
@@ -284,20 +288,26 @@ final class TextsStore: ObservableObject {
     }
 
     /// Approve a draft as written, or with `edited` text. Face ID.
-    func approve(_ d: TextsDraft, edited: String? = nil) async -> Bool {
+    /// Approve a draft as written, or with `edited` text. Face ID. Returns the reply (nil on error); a WARN reply
+    /// changes nothing yet: the caller shows the warnings and calls again with `override: true`.
+    @discardableResult
+    func approve(_ d: TextsDraft, edited: String? = nil, override: Bool = false) async -> TextsSendReply? {
         var reply: TextsSendReply?
         let ok = await act("draft.\(d.id)") {
             var json: [String: Any] = [:]
             if let edited { json["body"] = edited }
-            let reason = edited == nil ? "Approve the text to \(d.title)" : "Send your edited text to \(d.title)"
+            if override { json["override_warnings"] = true }
+            let reason = override ? "Send anyway to \(d.title)"
+                : (edited == nil ? "Approve the text to \(d.title)" : "Send your edited text to \(d.title)")
             let data = try await client.call("POST", "/app/drafts/\(d.id.pathSafe)/approve", json: json, signed: true, reason: reason)
             reply = try client.decode(TextsSendReply.self, data)
         }
-        guard ok, let reply else { return false }
+        guard ok, let reply else { return nil }
+        if reply.outcome == "WARN" { return reply }
         announce(reply, to: d.title)
         if reply.outcome != "BLOCK" { removeDraft(d.id) }
         await reloadAfterAction(thread: d.threadID)
-        return reply.outcome != "BLOCK"
+        return reply
     }
 
     func reject(_ d: TextsDraft) async {
@@ -544,6 +554,10 @@ final class TextsStore: ObservableObject {
 
     private func announce(_ r: TextsSendReply, to name: String) {
         switch r.outcome {
+        case "SEND" where !r.ok:
+            // The guard passed but the carrier / Mac send failed: the text shows as Failed in the thread.
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            toaster.show("The send to \(name) failed. It shows as Failed in the conversation.", tone: .bad, seconds: 7)
         case "SEND":
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             toaster.show("Sent to \(name).", tone: .ok)

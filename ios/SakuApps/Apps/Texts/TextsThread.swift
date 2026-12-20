@@ -15,6 +15,7 @@ struct TextsThreadView: View {
     @State private var demoDone = false
     @FocusState private var composeFocused: Bool
     @Environment(\.appAccent) private var accent
+    @Environment(\.scenePhase) private var phase
 
     private var detail: TextsThreadDetail? { store.details[threadID] }
     private var thread: TextsThread? { store.thread(threadID) }
@@ -63,6 +64,15 @@ struct TextsThreadView: View {
             ToolbarItem(placement: .topBarTrailing) { menu }
         }
         .task { await store.loadThread(threadID) }
+        // New texts while the conversation is open: a quiet reload every 20 s (only while on screen and active).
+        .task(id: phase == .active) {
+            guard phase == .active, !Demo.isOn else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                if Task.isCancelled { break }
+                await store.loadThread(threadID)
+            }
+        }
         .modifier(TextsThreadSheets(store: store, threadID: threadID, current: thread?.autonomy ?? "draft",
                                     showMode: $showMode, editing: $editing, warn: $warn, viewing: $viewing,
                                     resend: resend))
@@ -389,16 +399,13 @@ struct TextsBubble: View {
                         }
                 }
                 ForEach(message.media, id: \.self) { m in
-                    Button { viewMedia(m) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: m.isImage ? "photo" : "paperclip").font(.system(size: 13, weight: .semibold))
-                            Text(m.isImage ? "Photo" : "Attachment").font(Type_.callout.weight(.medium))
-                        }
-                        .foregroundStyle(Palette.text)
-                        .padding(.horizontal, Space.m).frame(height: 36)
-                        .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    if m.url.isEmpty {
+                        // The server keeps the file but serves no link to the phone: say so, no dead button.
+                        mediaLabel(m, note: "not shown on the phone")
+                    } else {
+                        Button { viewMedia(m) } label: { mediaLabel(m, note: nil) }
+                            .buttonStyle(PressScale(amount: 0.97))
                     }
-                    .buttonStyle(PressScale(amount: 0.97))
                 }
                 meta
                 if !message.guardReasons.isEmpty {
@@ -413,6 +420,17 @@ struct TextsBubble: View {
     }
 
     private var fill: Color { out ? accent.opacity(0.20) : Palette.surface2 }
+
+    private func mediaLabel(_ m: TextsMedia, note: String?) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: m.isImage ? "photo" : "paperclip").font(.system(size: 13, weight: .semibold))
+            Text(m.isImage ? "Photo" : "Attachment").font(Type_.callout.weight(.medium))
+            if let note { Text(note).font(Type_.caption).foregroundStyle(Palette.text3) }
+        }
+        .foregroundStyle(Palette.text)
+        .padding(.horizontal, Space.m).frame(height: 36)
+        .background(fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
     private var meta: some View {
         let time = message.createdAt.map(TextsFormat.time) ?? ""
