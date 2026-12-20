@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The apps SakuApps hosts. Each keeps its own accent hue (one job: "you can act here / selected").
 enum SakuApp: String, CaseIterable, Identifiable {
-    case time, launch, tunnel, music, books, clips, learn, spoof, wol
+    case time, launch, tunnel, music, books, clips, learn, spoof, wol, texts
     var id: String { rawValue }
 
     var name: String {
@@ -16,6 +16,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .learn: return "SakuLearn"
         case .spoof: return "SakuSpoof"
         case .wol: return "SakuWoL"
+        case .texts: return "SakuTexts"
         }
     }
 
@@ -30,6 +31,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .learn: return "Canvas courses, grades and inbox"
         case .spoof: return "Set where your iPhone says it is"
         case .wol: return "Turn your machines on and off"
+        case .texts: return "Client texts, drafts and approvals"
         }
     }
 
@@ -44,6 +46,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .learn: return Color(hex: 0xAABBF5)    // periwinkle
         case .spoof: return Color(hex: 0xF27A97)    // rose
         case .wol: return Color(hex: 0xF2D36B)      // volt yellow
+        case .texts: return Color(hex: 0xEC86CF)    // orchid (OKLCH 0.75 0.15 339: between violet and rose, clear of every status colour)
         }
     }
 
@@ -61,6 +64,7 @@ enum SakuApp: String, CaseIterable, Identifiable {
         case .learn: LearnRoot(goHome: goHome)
         case .spoof: SpoofRoot(goHome: goHome)
         case .wol: WolRoot(goHome: goHome)
+        case .texts: TextsRoot(goHome: goHome)
         }
     }
 }

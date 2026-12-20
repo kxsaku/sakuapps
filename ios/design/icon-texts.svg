@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- SakuTexts, Saku house style: dark diagonal tile, one glyph on a two-stop diagonal gradient (orchid).
+       A speech bubble with three dots: a reply being written for you, waiting to be sent. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#170D14"/><stop offset="1" stop-color="#09060A"/>
+    </linearGradient>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="120" y1="110" x2="392" y2="420">
+      <stop offset="0" stop-color="#FFC6EE"/><stop offset="1" stop-color="#B2408F"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <path fill="none" stroke="url(#g)" stroke-width="36" stroke-linejoin="round"
+        d="M176 132H336A72 72 0 0 1 408 204V276A72 72 0 0 1 336 348H226L150 404L160 340A72 72 0 0 1 104 276V204A72 72 0 0 1 176 132Z"/>
+  <g fill="url(#g)">
+    <circle cx="190" cy="240" r="23"/>
+    <circle cx="256" cy="240" r="23"/>
+    <circle cx="322" cy="240" r="23"/>
+  </g>
+</svg>
